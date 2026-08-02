@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from prepare_qemu_worktree import WORKTREE_PATH, run_git
@@ -147,10 +148,73 @@ def prepare_copies(entries: object) -> list[tuple[Path, Path]]:
     return copies
 
 
+def remove_empty_parents(path: Path) -> None:
+    worktree = WORKTREE_PATH.resolve()
+    parent = path.parent
+
+    while parent != worktree:
+        try:
+            parent.rmdir()
+        except OSError:
+            return
+
+        parent = parent.parent
+
+
+def restore_files(backups: list[tuple[Path, Path | None]]) -> None:
+    failures: list[str] = []
+
+    for destination, backup in reversed(backups):
+        try:
+            if backup is None:
+                if destination.exists() or destination.is_symlink():
+                    destination.unlink()
+                remove_empty_parents(destination)
+                continue
+
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(backup, destination)
+        except OSError as error:
+            failures.append(f"{destination}: {error}")
+
+    if failures:
+        details = "; ".join(failures)
+        raise OverlayApplyError(f"cannot roll back overlay files: {details}")
+
+
 def copy_files(copies: list[tuple[Path, Path]]) -> None:
-    for source, destination in copies:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, destination)
+    with tempfile.TemporaryDirectory(prefix="harmony-qemu-overlay-") as temporary:
+        backup_directory = Path(temporary)
+        backups: list[tuple[Path, Path | None]] = []
+
+        try:
+            for index, (_, destination) in enumerate(copies):
+                backup = None
+                if destination.exists():
+                    backup = backup_directory / str(index)
+                    shutil.copy2(destination, backup)
+
+                backups.append((destination, backup))
+        except OSError as error:
+            raise OverlayApplyError(
+                f"cannot prepare overlay rollback: {error}"
+            ) from error
+
+        try:
+            for source, destination in copies:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+        except OSError as error:
+            try:
+                restore_files(backups)
+            except OverlayApplyError as rollback_error:
+                raise OverlayApplyError(
+                    f"overlay copy failed: {error}; {rollback_error}"
+                ) from error
+
+            raise OverlayApplyError(
+                f"overlay copy failed and changes were rolled back: {error}"
+            ) from error
 
 
 def main() -> int:
