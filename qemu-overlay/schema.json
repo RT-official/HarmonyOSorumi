@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "schema.json",
+  "title": "HarmonyOS QEMU Overlay Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "qemu",
+    "files"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": 1
+    },
+    "qemu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "commit"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/newFile"
+          },
+          {
+            "$ref": "#/$defs/replaceFile"
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "newFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "source",
+        "destination"
+      ],
+      "properties": {
+        "operation": {
+          "const": "new"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^new/.+"
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "replaceFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation",
+        "source",
+        "destination",
+        "upstream_sha256"
+      ],
+      "properties": {
+        "operation": {
+          "const": "replace"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^replace/.+"
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1
+        },
+        "upstream_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}
