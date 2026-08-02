@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
 
-from prepare_qemu_worktree import QEMU_PATH, WORKTREE_PATH, run_git
+from prepare_qemu_worktree import WORKTREE_PATH, run_git
+from validate_qemu_base import MANIFEST_PATH
+from validate_qemu_overlay import OVERLAY_PATH
+
+
+class WorktreeCleanupError(Exception):
+    pass
 
 
 def fail(message: str) -> int:
@@ -29,14 +37,150 @@ def registered_worktrees() -> set[str]:
     return worktrees
 
 
-def worktree_status() -> str:
+def worktree_status() -> bytes:
     result = subprocess.run(
-        ["git", "-C", str(WORKTREE_PATH), "status", "--porcelain"],
+        [
+            "git",
+            "-C",
+            str(WORKTREE_PATH),
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+        ],
         check=True,
         capture_output=True,
-        text=True,
     )
-    return result.stdout.strip()
+    return result.stdout
+
+
+def parse_worktree_status(output: bytes) -> dict[str, str]:
+    changes: dict[str, str] = {}
+
+    for record in output.split(b"\0"):
+        if not record:
+            continue
+
+        if len(record) < 4 or record[2:3] != b" ":
+            raise WorktreeCleanupError("cannot parse generated worktree status")
+
+        status = record[:2].decode("ascii", errors="replace")
+        path = record[3:].decode("utf-8", errors="surrogateescape")
+
+        if status[0] in {"R", "C"} or status[1] in {"R", "C"}:
+            raise WorktreeCleanupError(
+                "generated worktree contains renamed or copied files"
+            )
+
+        if path in changes:
+            raise WorktreeCleanupError(f"duplicate worktree status path: {path}")
+
+        changes[path] = status
+
+    return changes
+
+
+def resolve_inside(root: Path, value: object, field: str) -> Path:
+    if not isinstance(value, str) or not value:
+        raise WorktreeCleanupError(f"missing {field}")
+
+    relative = Path(value)
+    if relative.is_absolute():
+        raise WorktreeCleanupError(f"{field} must be relative: {value}")
+
+    root = root.resolve()
+    candidate = (root / relative).resolve()
+
+    try:
+        candidate.relative_to(root)
+    except ValueError as error:
+        raise WorktreeCleanupError(
+            f"{field} escapes its root directory: {value}"
+        ) from error
+
+    return candidate
+
+
+def calculate_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+
+    try:
+        with path.open("rb") as source_file:
+            for chunk in iter(lambda: source_file.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as error:
+        raise WorktreeCleanupError(f"cannot read generated file: {path}") from error
+
+    return digest.hexdigest()
+
+
+def load_overlay_entries() -> list[object]:
+    try:
+        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise WorktreeCleanupError(
+            f"cannot read overlay manifest: {error}"
+        ) from error
+
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), list):
+        raise WorktreeCleanupError("manifest files must be an array")
+
+    return manifest["files"]
+
+
+def validate_generated_changes(
+    changes: dict[str, str],
+    entries: list[object],
+) -> None:
+    expected_changes: dict[str, str] = {}
+
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise WorktreeCleanupError(f"file entry {index} must be an object")
+
+        operation = entry.get("operation")
+        if operation not in {"new", "replace"}:
+            raise WorktreeCleanupError(
+                f"file entry {index} has unsupported operation: {operation}"
+            )
+
+        source = resolve_inside(OVERLAY_PATH, entry.get("source"), "source")
+        destination = resolve_inside(
+            WORKTREE_PATH,
+            entry.get("destination"),
+            "destination",
+        )
+        destination_key = destination.relative_to(WORKTREE_PATH.resolve()).as_posix()
+
+        if destination_key in expected_changes:
+            raise WorktreeCleanupError(
+                f"duplicate overlay destination: {destination_key}"
+            )
+
+        if not source.is_file() or not destination.is_file():
+            raise WorktreeCleanupError(
+                f"generated overlay file is missing: {destination_key}"
+            )
+
+        if calculate_sha256(source) != calculate_sha256(destination):
+            raise WorktreeCleanupError(
+                f"generated overlay file was modified: {destination_key}"
+            )
+
+        expected_changes[destination_key] = "??" if operation == "new" else " M"
+
+    for path, status in changes.items():
+        expected_status = expected_changes.get(path)
+        if expected_status is None:
+            raise WorktreeCleanupError(
+                f"generated worktree contains an unexpected change: {path}"
+            )
+
+        if status != expected_status:
+            raise WorktreeCleanupError(
+                f"unexpected status for {path}: expected {expected_status}, "
+                f"found {status}"
+            )
 
 
 def main() -> int:
@@ -66,11 +210,22 @@ def main() -> int:
     except subprocess.CalledProcessError as error:
         return fail(f"cannot inspect generated worktree: {error}")
 
+    force_remove = False
     if status:
-        return fail("generated worktree contains local modifications")
+        try:
+            changes = parse_worktree_status(status)
+            validate_generated_changes(changes, load_overlay_entries())
+        except WorktreeCleanupError as error:
+            return fail(str(error))
+
+        force_remove = True
 
     try:
-        run_git("worktree", "remove", str(WORKTREE_PATH))
+        arguments = ["worktree", "remove"]
+        if force_remove:
+            arguments.append("--force")
+        arguments.append(str(WORKTREE_PATH))
+        run_git(*arguments)
         run_git("worktree", "prune")
     except subprocess.CalledProcessError as error:
         return fail(f"cannot remove generated worktree: {error}")
