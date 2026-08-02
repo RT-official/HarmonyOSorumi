@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "qemu": {
+    "repository": "https://gitlab.com/qemu-project/qemu.git",
+    "commit": "621da7789083b80d6f1ff1c0fb499334007b4f51"
+  },
+  "files": []
+}
