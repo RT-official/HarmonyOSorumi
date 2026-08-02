@@ -1,0 +1,50 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Generated QEMU workspace
+workspace/
+build/
+out/
+
+# HarmonyOS local files
+runtime/
+logs/
+analysis/
+artifacts/
+screenshots/
+deployed_os_imgs/
+phone_all_x86/
+
+# HarmonyOS packages and disk images
+*.hap
+*.img
+*.qcow2
+*.raw
+
+# HDC local build
+hdc/source/
+hdc/build/
+hdc/bin/
+
+# IDA databases
+*.id0
+*.id1
+*.id2
+*.idb
+*.i64
+*.nam
+*.til
+
+# Local development tools
+.agents/
+.codex/
+.idea/
+.vscode/
+.env
+
+# Operating systems
+.DS_Store
+Thumbs.db
