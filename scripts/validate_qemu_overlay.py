@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import string
@@ -56,6 +57,21 @@ def validate_sha256(value: object) -> None:
     )
     if value != value.lower() or invalid_character:
         raise OverlayValidationError("invalid upstream_sha256")
+
+
+def calculate_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+
+    try:
+        with path.open("rb") as source_file:
+            for chunk in iter(lambda: source_file.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as error:
+        raise OverlayValidationError(
+            f"cannot read replace destination: {path}"
+        ) from error
+
+    return digest.hexdigest()
 
 
 def validate_entry(
@@ -123,7 +139,15 @@ def validate_entry(
             f"replace destination does not exist: {destination_value}"
         )
 
-    validate_sha256(entry.get("upstream_sha256"))
+    upstream_sha256 = entry.get("upstream_sha256")
+    validate_sha256(upstream_sha256)
+
+    actual_sha256 = calculate_sha256(destination)
+    if actual_sha256 != upstream_sha256:
+        raise OverlayValidationError(
+            f"replace destination hash mismatch: {destination_value}; "
+            f"expected {upstream_sha256}, found {actual_sha256}"
+        )
 
 
 def main() -> int:
