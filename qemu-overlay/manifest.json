@@ -10,6 +10,11 @@
       "operation": "new",
       "source": "new/include/hw/virtio/teleport-express.h",
       "destination": "include/hw/virtio/teleport-express.h"
+    },
+    {
+      "operation": "new",
+      "source": "new/hw/virtio/teleport-express-pci.c",
+      "destination": "hw/virtio/teleport-express-pci.c"
     }
   ]
 }
