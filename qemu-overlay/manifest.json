@@ -20,6 +20,12 @@
       "operation": "new",
       "source": "new/hw/virtio/teleport-express.c",
       "destination": "hw/virtio/teleport-express.c"
+    },
+    {
+      "operation": "replace",
+      "source": "replace/hw/virtio/meson.build",
+      "destination": "hw/virtio/meson.build",
+      "upstream_sha256": "a9b8e95084f9e273ce26ecaf10172f8042c62e96c63e8a3ae5c4eb91450352f9"
     }
   ]
 }

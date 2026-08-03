@@ -1005,7 +1005,7 @@ static bool teleport_gl_vertex_state_is_safe(bool indexed) {
     return true;
 }
 
-static uint6teleport_gl_vertex_state_is_safe4_t teleport_gl_context_unit_key(uint64_t context, uint32_t unit) {
+static uint64_t teleport_gl_context_unit_key(uint64_t context, uint32_t unit) {
 
     uint64_t key = (context ?: 1) ^
                    ((uint64_t)(unit + 1) * UINT64_C(0x9e3779b97f4a7c15));
@@ -1618,7 +1618,6 @@ static void express_gpu_build_static_values(uint8_t values[EXPRESS_GPU_STATIC_VA
         memcpy(values + EXPRESS_GPU_STATIC_STRINGS_OFFSET + offset,       \
                (string_value), sizeof(string_value));                     \
         offset += sizeof(string_value);                                   \
-
     } while (0)
 
     WRITE_STATIC_STRING(1209, vendor);
