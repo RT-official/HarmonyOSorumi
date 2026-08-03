@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import filecmp
+import json
 import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 from prepare_qemu_worktree import WORKTREE_PATH
+from validate_qemu_base import MANIFEST_PATH
+from validate_qemu_overlay import OVERLAY_PATH
 
 
 BUILD_PATH = WORKTREE_PATH / "build"
@@ -45,12 +50,58 @@ def configure_command() -> list[str]:
     return ["../configure", *CONFIGURE_ARGUMENTS]
 
 
+def resolve_inside(root: Path, relative: object) -> Path:
+
+    if not isinstance(relative, str) or not relative:
+        raise ValueError("overlay path must be a non-empty string")
+
+    root = root.resolve()
+    candidate = (root / relative).resolve()
+    candidate.relative_to(root)
+
+    return candidate
+
+
+def validate_applied_overlay() -> None:
+
+    # A configuração só pode reutilizar fontes idênticos aos arquivos do overlay.
+    manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("overlay manifest must be an object")
+
+    entries = manifest.get("files")
+    if not isinstance(entries, list):
+        raise ValueError("overlay manifest files must be an array")
+
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            raise ValueError(f"overlay file entry {index} must be an object")
+
+        source = resolve_inside(OVERLAY_PATH, entry.get("source"))
+        destination = resolve_inside(WORKTREE_PATH, entry.get("destination"))
+
+        if not source.is_file() or not destination.is_file():
+            raise ValueError(f"QEMU overlay file {index} is not applied")
+
+        if not filecmp.cmp(source, destination, shallow=False):
+            raise ValueError(f"QEMU overlay file {index} does not match its source")
+
+
 def main() -> int:
 
     if not CONFIGURE_PATH.is_file():
         return fail(
             "prepared QEMU worktree was not found; "
             "run scripts/setup_qemu_worktree.py first"
+        )
+
+    try:
+        validate_applied_overlay()
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        return fail(
+            f"prepared QEMU worktree does not contain the expected overlay: {error}; "
+            "run scripts/clean_qemu_worktree.py and "
+            "scripts/setup_qemu_worktree.py"
         )
 
     build_file = BUILD_PATH / "build.ninja"
