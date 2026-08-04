@@ -116,13 +116,13 @@ def main() -> int:
             "scripts/setup_qemu_worktree.py"
         )
 
+    if validate_build_dependencies() != 0:
+        return 1
+
     build_file = BUILD_PATH / "build.ninja"
     if build_file.is_file():
         print(f"[OK] QEMU build is already configured at {BUILD_PATH}")
         return 0
-
-    if validate_build_dependencies() != 0:
-        return 1
 
     BUILD_PATH.mkdir(parents=True, exist_ok=True)
 
