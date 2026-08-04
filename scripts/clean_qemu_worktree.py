@@ -210,7 +210,6 @@ def main() -> int:
     except subprocess.CalledProcessError as error:
         return fail(f"cannot inspect generated worktree: {error}")
 
-    force_remove = False
     if status:
         try:
             changes = parse_worktree_status(status)
@@ -218,13 +217,9 @@ def main() -> int:
         except WorktreeCleanupError as error:
             return fail(str(error))
 
-        force_remove = True
-
     try:
-        arguments = ["worktree", "remove"]
-        if force_remove:
-            arguments.append("--force")
-        arguments.append(str(WORKTREE_PATH))
+        # Submodules inicializados exigem --force mesmo em um worktree limpo.
+        arguments = ["worktree", "remove", "--force", str(WORKTREE_PATH)]
         run_git(*arguments)
         run_git("worktree", "prune")
     except subprocess.CalledProcessError as error:
