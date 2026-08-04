@@ -26,6 +26,12 @@
       "source": "replace/hw/virtio/meson.build",
       "destination": "hw/virtio/meson.build",
       "upstream_sha256": "a9b8e95084f9e273ce26ecaf10172f8042c62e96c63e8a3ae5c4eb91450352f9"
+    },
+    {
+      "operation": "replace",
+      "source": "replace/hw/virtio/virtio.c",
+      "destination": "hw/virtio/virtio.c",
+      "upstream_sha256": "91dcd486571cb1dcd8af4cdbf86ef8141840e25b14b87e2094421444ff771ee3"
     }
   ]
 }

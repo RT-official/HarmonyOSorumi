@@ -132,7 +132,7 @@ def validate_generated_changes(
     changes: dict[str, str],
     entries: list[object],
 ) -> None:
-    expected_changes: dict[str, str] = {}
+    overlay_files: dict[str, tuple[str, Path, Path]] = {}
 
     for index, entry in enumerate(entries):
         if not isinstance(entry, dict):
@@ -152,30 +152,31 @@ def validate_generated_changes(
         )
         destination_key = destination.relative_to(WORKTREE_PATH.resolve()).as_posix()
 
-        if destination_key in expected_changes:
+        if destination_key in overlay_files:
             raise WorktreeCleanupError(
                 f"duplicate overlay destination: {destination_key}"
             )
 
-        if not source.is_file() or not destination.is_file():
-            raise WorktreeCleanupError(
-                f"generated overlay file is missing: {destination_key}"
-            )
-
-        if calculate_sha256(source) != calculate_sha256(destination):
-            raise WorktreeCleanupError(
-                f"generated overlay file was modified: {destination_key}"
-            )
-
-        expected_changes[destination_key] = "??" if operation == "new" else " M"
+        overlay_files[destination_key] = (operation, source, destination)
 
     for path, status in changes.items():
-        expected_status = expected_changes.get(path)
-        if expected_status is None:
+        overlay_file = overlay_files.get(path)
+        if overlay_file is None:
             raise WorktreeCleanupError(
                 f"generated worktree contains an unexpected change: {path}"
             )
 
+        operation, source, destination = overlay_file
+
+        if not source.is_file() or not destination.is_file():
+            raise WorktreeCleanupError(f"generated overlay file is missing: {path}")
+
+        if calculate_sha256(source) != calculate_sha256(destination):
+            raise WorktreeCleanupError(
+                f"generated overlay file was modified: {path}"
+            )
+
+        expected_status = "??" if operation == "new" else " M"
         if status != expected_status:
             raise WorktreeCleanupError(
                 f"unexpected status for {path}: expected {expected_status}, "
