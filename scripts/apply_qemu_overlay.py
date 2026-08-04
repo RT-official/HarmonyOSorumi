@@ -204,6 +204,9 @@ def copy_files(copies: list[tuple[Path, Path]]) -> None:
             for source, destination in copies:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, destination)
+
+                # O Meson precisa observar a aplicação após o build.ninja atual.
+                destination.touch()
         except OSError as error:
             try:
                 restore_files(backups)
