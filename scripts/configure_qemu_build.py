@@ -11,6 +11,9 @@ from pathlib import Path
 from prepare_qemu_worktree import WORKTREE_PATH
 from validate_qemu_base import MANIFEST_PATH
 from validate_qemu_overlay import OVERLAY_PATH
+from validate_windows_build_dependencies import (
+    main as validate_windows_build_dependencies,
+)
 
 
 BUILD_PATH = WORKTREE_PATH / "build"
@@ -48,6 +51,15 @@ def configure_command() -> list[str]:
         return [bash, "../configure", *CONFIGURE_ARGUMENTS]
 
     return ["../configure", *CONFIGURE_ARGUMENTS]
+
+
+def validate_build_dependencies() -> int:
+
+    # O host Linux usa o toolchain nativo validado durante o primeiro build.
+    if os.name != "nt":
+        return 0
+
+    return validate_windows_build_dependencies()
 
 
 def resolve_inside(root: Path, relative: object) -> Path:
@@ -108,6 +120,9 @@ def main() -> int:
     if build_file.is_file():
         print(f"[OK] QEMU build is already configured at {BUILD_PATH}")
         return 0
+
+    if validate_build_dependencies() != 0:
+        return 1
 
     BUILD_PATH.mkdir(parents=True, exist_ok=True)
 
