@@ -32,6 +32,12 @@
       "source": "replace/hw/virtio/virtio.c",
       "destination": "hw/virtio/virtio.c",
       "upstream_sha256": "91dcd486571cb1dcd8af4cdbf86ef8141840e25b14b87e2094421444ff771ee3"
+    },
+    {
+      "operation": "replace",
+      "source": "replace/include/ui/sdl2.h",
+      "destination": "include/ui/sdl2.h",
+      "upstream_sha256": "54fff3190843184cdfe369a06574edc23da95422277ccb0747b352f388e233d2"
     }
   ]
 }
