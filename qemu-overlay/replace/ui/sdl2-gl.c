@@ -103,6 +103,121 @@ static void sdl2_windows_preview_content_rect( const Sdl2WindowsPreview *preview
 
 }
 
+/*
+ * Procedimento da janela nativa usada para apresentar o framebuffer do guest.
+ * A thread Win32 recebe apenas uma cópia protegida dos pixels; o contexto
+ * OpenGL continua pertencendo ao fluxo SDL/QEMU.
+ */
+static LRESULT CALLBACK sdl2_windows_preview_proc( HWND window, UINT message, WPARAM wparam, LPARAM lparam ) {
+
+    Sdl2WindowsPreview *preview = (Sdl2WindowsPreview *)GetWindowLongPtrW(window, GWLP_USERDATA);
+
+    if (message == WM_NCCREATE) {
+
+        CREATESTRUCTW *create = (CREATESTRUCTW *)lparam;
+
+        preview = create->lpCreateParams;
+        SetWindowLongPtrW(window, GWLP_USERDATA, (LONG_PTR)preview);
+
+    }
+
+    switch (message) {
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    case SDL2_PREVIEW_REPAINT:
+        InvalidateRect(window, NULL, FALSE);
+        UpdateWindow(window);
+        return 0;
+
+    case WM_TIMER:
+
+        /*
+         * O DWM pode descartar uma superfície GDI coberta ou minimizada.
+         * Reapresentamos o frame mais recente mesmo quando o guest está ocioso.
+         */
+        InvalidateRect(window, NULL, FALSE);
+        return 0;
+
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+        if (preview && preview->source_window) {
+
+            PostMessageW(preview->source_window, message, wparam, lparam);
+            return 0;
+
+        }
+        break;
+
+    case WM_PAINT:
+        if (preview) {
+
+            PAINTSTRUCT paint;
+            RECT client;
+            RECT content;
+            HDC dc = BeginPaint(window, &paint);
+            HDC memory_dc;
+            HBITMAP memory_bitmap;
+            HGDIOBJ previous_bitmap;
+            int client_width;
+            int client_height;
+
+            GetClientRect(window, &client);
+            client_width = client.right - client.left;
+            client_height = client.bottom - client.top;
+            memory_dc = CreateCompatibleDC(dc);
+            memory_bitmap = CreateCompatibleBitmap(dc, client_width, client_height);
+            previous_bitmap = SelectObject(memory_dc, memory_bitmap);
+
+            g_mutex_lock(&preview->lock);
+            sdl2_windows_preview_content_rect(preview, &client, &content);
+
+            /*
+             * Fundo e framebuffer são compostos fora da tela. Desenhar ambos
+             * diretamente na janela exporia um frame preto intermediário(o que é uma merda fudida de resolver depois, e o Keowu do futuro não deve mecher nessa bosta).
+             */
+            FillRect(memory_dc, &client, (HBRUSH)GetStockObject(BLACK_BRUSH));
+
+            if (preview->pixels && preview->width > 0 && preview->height > 0) {
+
+                BITMAPINFO bitmap = { 0 };
+
+                bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bitmap.bmiHeader.biWidth = preview->width;
+
+                /* O DIB top-down corrige a orientação vertical do glReadPixels. */
+                bitmap.bmiHeader.biHeight = -preview->height;
+                bitmap.bmiHeader.biPlanes = 1;
+                bitmap.bmiHeader.biBitCount = 32;
+                bitmap.bmiHeader.biCompression = BI_RGB;
+
+                /* HALFTONE evita serrilhado ao reduzir o framebuffer do telefone. */
+                SetStretchBltMode(memory_dc, HALFTONE);
+                SetBrushOrgEx(memory_dc, 0, 0, NULL);
+                StretchDIBits(memory_dc, content.left, content.top, content.right - content.left, content.bottom - content.top, 0, 0, preview->width, preview->height, preview->pixels, &bitmap, DIB_RGB_COLORS, SRCCOPY);
+
+            }
+
+            g_mutex_unlock(&preview->lock);
+            BitBlt(dc, client.left, client.top, client_width, client_height, memory_dc, 0, 0, SRCCOPY);
+            SelectObject(memory_dc, previous_bitmap);
+            DeleteObject(memory_bitmap);
+            DeleteDC(memory_dc);
+            EndPaint(window, &paint);
+            return 0;
+
+        }
+        
+        break;
+
+    }
+
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+
 #endif
 
 static void sdl2_set_scanout_mode(struct sdl2_console *scon, bool scanout) {
