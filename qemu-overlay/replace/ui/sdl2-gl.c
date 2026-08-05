@@ -40,6 +40,71 @@
  * quando termina, evitando que ele permaneça associado à thread chamadora.
  */
 
+#ifdef _WIN32
+
+/* Mensagem privada usada posteriormente para solicitar repaint à thread Win32. */
+#define SDL2_PREVIEW_REPAINT (WM_APP + 0x245)
+
+typedef struct Sdl2WindowsPreview {
+
+    GMutex lock;
+    GCond ready;
+    GThread *thread;
+    HWND window;
+    HWND source_window;
+    uint8_t *pixels;
+    int width;
+    int height;
+    bool initialized;
+    bool window_ready;
+    bool source_window_hidden;
+    bool stopping;
+
+} Sdl2WindowsPreview;
+
+static Sdl2WindowsPreview sdl2_windows_preview;
+
+/*
+ * Calcula a região ocupada pelo telefone dentro da área cliente. A preview
+ * pode ser redimensionada livremente, mas a proporção do framebuffer do guest
+ * precisa ser preservada e o espaço restante será usado como letterbox.
+ */
+static void sdl2_windows_preview_content_rect( const Sdl2WindowsPreview *preview, const RECT *client, RECT *content ) {
+
+    int client_width = client->right - client->left;
+    int client_height = client->bottom - client->top;
+    int width = client_width;
+    int height = client_height;
+
+    if (preview->width <= 0 || preview->height <= 0 ||
+        client_width <= 0 || client_height <= 0) {
+
+        *content = *client;
+        return;
+
+    }
+
+    if ((int64_t)client_width * preview->height > (int64_t)client_height * preview->width) {
+
+        width = (int)((int64_t)client_height * preview->width /
+                      preview->height);
+
+    } else {
+
+        height = (int)((int64_t)client_width * preview->height /
+                       preview->width);
+
+    }
+
+    content->left = client->left + (client_width - width) / 2;
+    content->top = client->top + (client_height - height) / 2;
+    content->right = content->left + width;
+    content->bottom = content->top + height;
+
+}
+
+#endif
+
 static void sdl2_set_scanout_mode(struct sdl2_console *scon, bool scanout) {
 
     if (scon->scanout_mode == scanout) {
