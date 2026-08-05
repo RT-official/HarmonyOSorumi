@@ -26,6 +26,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "hw/virtio/teleport-express.h"
 #include "ui/console.h"
 #include "ui/input.h"
 #include "ui/sdl2.h"
@@ -207,6 +208,72 @@ static LRESULT CALLBACK sdl2_windows_preview_proc( HWND window, UINT message, WP
             DeleteObject(memory_bitmap);
             DeleteDC(memory_dc);
             EndPaint(window, &paint);
+            return 0;
+
+        }
+        
+        break;
+
+    case WM_LBUTTONDOWN:
+    case WM_MOUSEMOVE:
+    case WM_LBUTTONUP:
+    
+        if (preview) {
+
+            RECT client;
+            RECT content;
+            int x = (int)(short)LOWORD(lparam);
+            int y = (int)(short)HIWORD(lparam);
+            bool pressed;
+
+            /* Movimento sem o botão esquerdo pressionado não representa touch. */
+            if (message == WM_MOUSEMOVE && (wparam & MK_LBUTTON) == 0) {
+
+                break;
+
+            }
+
+            GetClientRect(window, &client);
+            g_mutex_lock(&preview->lock);
+            sdl2_windows_preview_content_rect(preview, &client, &content);
+            g_mutex_unlock(&preview->lock);
+            pressed = message != WM_LBUTTONUP;
+
+            /* Ignora o início de gestos fora do framebuffer apresentado. */
+            if (message != WM_LBUTTONUP && (x < content.left || x >= content.right || y < content.top || y >= content.bottom)) {
+
+                return 0;
+
+            }
+
+            x = CLAMP(x, content.left, content.right - 1) - content.left;
+            y = CLAMP(y, content.top, content.bottom - 1) - content.top;
+
+            if (message == WM_LBUTTONDOWN) {
+
+                SetCapture(window);
+                SetFocus(window);
+
+            } else if (message == WM_LBUTTONUP) {
+
+                ReleaseCapture();
+
+            }
+
+            teleport_express_queue_touch(x, y, content.right - content.left, content.bottom - content.top, pressed);
+
+            if (message != WM_MOUSEMOVE) {
+
+                fprintf(stderr,
+                        "sdl2 preview: touch %s x=%d y=%d size=%dx%d\n",
+                        pressed ? "down" : "up", x, y,
+                        (int)(content.right - content.left),
+                        (int)(content.bottom - content.top));
+
+                fflush(stderr);
+
+            }
+
             return 0;
 
         }
