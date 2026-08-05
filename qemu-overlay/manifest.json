@@ -50,6 +50,12 @@
       "source": "replace/ui/sdl2.c",
       "destination": "ui/sdl2.c",
       "upstream_sha256": "d7a96722daa5e75ae73d16bb67b000db2876fa0bffc077cf550abb2efcbba0d1"
+    },
+    {
+      "operation": "replace",
+      "source": "replace/ui/sdl2-gl.c",
+      "destination": "ui/sdl2-gl.c",
+      "upstream_sha256": "7614d13e4bd20df0298bcfeece4d593d550229057ccc473624fbcaf49bb8c02c"
     }
   ]
 }
