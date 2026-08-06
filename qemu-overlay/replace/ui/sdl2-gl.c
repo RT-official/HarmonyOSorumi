@@ -609,6 +609,19 @@ void sdl2_gl_switch(DisplayChangeListener *dcl, DisplaySurface *new_surface) {
     
         sdl2_window_create(scon);
         scon->gls = qemu_gl_init_shader();
+
+#ifdef _WIN32
+        if (qemu_console_get_index(dcl->con) == 0) {
+
+            /*
+             * A superfície do telefone HarmonyOS possui geometria fixa. Criar
+             * a preview agora impede que a janela SDL temporária permaneça
+             * visível durante boots lentos.
+             */
+            sdl2_windows_preview_show(scon->real_window, 1344, 2772);
+
+        }
+#endif
     
     } else if (old_surface && ((surface_width(old_surface)  != surface_width(new_surface)) || (surface_height(old_surface) != surface_height(new_surface)))) {
     
@@ -745,6 +758,11 @@ void sdl2_gl_scanout_texture(DisplayChangeListener *dcl, uint32_t backing_id, bo
     sdl2_set_scanout_mode(scon, true);
     egl_fb_setup_for_tex(&scon->guest_fb, backing_width, backing_height, backing_id, false);
 
+#ifdef _WIN32
+    /* Atualiza a preview com as dimensões reais publicadas pelo guest. */
+    sdl2_windows_preview_show(scon->real_window, backing_width, backing_height);
+#endif
+
     /* O contexto WGL/GLX não deve permanecer associado a esta thread. */
     SDL_GL_MakeCurrent(scon->real_window, NULL);
     
@@ -788,6 +806,11 @@ void sdl2_gl_scanout_flush(DisplayChangeListener *dcl, uint32_t x, uint32_t y, u
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+#ifdef _WIN32
+    /* Copia o framebuffer completo antes que o swap substitua o backbuffer. */
+    sdl2_windows_preview_readback(scon->real_window, ww, wh);
+#endif
 
     SDL_GL_SwapWindow(scon->real_window);
     SDL_GL_MakeCurrent(scon->real_window, NULL);
