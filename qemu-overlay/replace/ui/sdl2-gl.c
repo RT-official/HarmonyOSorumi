@@ -454,6 +454,84 @@ static bool sdl2_windows_preview_init( int width, int height ) {
     return preview->window != NULL;
 }
 
+static bool sdl2_windows_preview_show( SDL_Window *source_window, int width, int height ) {
+
+    Sdl2WindowsPreview *preview = &sdl2_windows_preview;
+    SDL_SysWMinfo window_info;
+    HWND window;
+
+    if (!sdl2_windows_preview_init(width, height)) {
+
+        return false;
+
+    }
+
+    g_mutex_lock(&preview->lock);
+    window = preview->window;
+    g_mutex_unlock(&preview->lock);
+
+    if (window == NULL || !IsWindow(window)) {
+
+        return false;
+
+    }
+
+    SDL_VERSION(&window_info.version);
+
+    if (SDL_GetWindowWMInfo(source_window, &window_info)) {
+
+        preview->source_window = window_info.info.win.window;
+
+    }
+
+    if (!preview->source_window_hidden) {
+
+        /*
+         * O contexto WGL continua pertencendo ao SDL, mas a preview nativa é
+         * a janela apresentada ao usuário. Esconder a origem mantém o contexto
+         * válido e evita duas janelas QEMU no Windows.
+         */
+        SDL_HideWindow(source_window);
+        preview->source_window_hidden = true;
+
+    }
+
+    return true;
+
+}
+
+static void sdl2_windows_preview_readback( SDL_Window *source_window, int width, int height ) {
+
+    Sdl2WindowsPreview *preview = &sdl2_windows_preview;
+    HWND window;
+
+    if (!sdl2_windows_preview_show(source_window, width, height)) {
+
+        return;
+
+    }
+
+    g_mutex_lock(&preview->lock);
+
+    if (preview->width != width || preview->height != height) {
+
+        preview->width = width;
+        preview->height = height;
+
+    }
+
+    preview->pixels = g_realloc(preview->pixels, (size_t)width * height * 4);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    glReadBuffer(GL_BACK);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, preview->pixels);
+    window = preview->window;
+    g_mutex_unlock(&preview->lock);
+
+    PostMessageW(window, SDL2_PREVIEW_REPAINT, 0, 0);
+
+}
+
 #endif
 
 static void sdl2_set_scanout_mode(struct sdl2_console *scon, bool scanout) {
