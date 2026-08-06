@@ -20,3 +20,18 @@ class DeviceImages:
     sys_prod: Path
     userdata: Path
     cache: Path
+
+
+@dataclass(frozen=True, slots=True)
+class MachineOptions:
+    """
+    Esta classe descreve os recursos entregues pelo QEMU ao dispositivo.
+    O launcher do qemu da huawei usado na pesquisa executa o HarmonyOS com duas CPUs e 4096 MiB
+    de memória. O acelerador e o modelo de CPU permanecem explícitos porque
+    seus valores corretos dependem do host Linux ou Windows.
+    """
+
+    accelerator: str
+    cpu: str
+    cpus: int = 2
+    memory_mib: int = 4096
