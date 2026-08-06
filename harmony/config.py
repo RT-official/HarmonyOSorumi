@@ -1,9 +1,26 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 from harmony.device import DeviceImages
+
+
+IMAGE_NAMES = (
+
+    "kernel",
+    "ramdisk",
+    "system",
+    "vendor",
+    "sys_prod",
+    "userdata",
+    "cache",
+
+)
+
+class DeviceConfigError(ValueError):
+    """Classe de error que vai indica que a configuração não descreve um dispositivo utilizável."""
 
 
 def resolve_image_path(config_path: Path, value: str) -> Path:
@@ -16,15 +33,53 @@ def resolve_image_path(config_path: Path, value: str) -> Path:
     return path.resolve()
 
 
+def read_image_values(config: object) -> Mapping[str, str]:
+
+    if not isinstance(config, Mapping):
+        raise DeviceConfigError("[X] device configuration must be a JSON object")
+
+    images = config.get("images")
+
+    if not isinstance(images, Mapping):
+        raise DeviceConfigError("[X] device configuration must contain an images object")
+
+    missing = [name for name in IMAGE_NAMES if name not in images]
+
+    if missing:
+        raise DeviceConfigError(f"[X] missing image paths: {', '.join(missing)}")
+
+    invalid = [
+        name
+        for name in IMAGE_NAMES
+        if not isinstance(images[name], str) or not images[name].strip()
+    ]
+
+    if invalid:
+        raise DeviceConfigError(f"[X] invalid image paths: {', '.join(invalid)}")
+
+    return images
+
+
 def load_device_images(config_path: Path) -> DeviceImages:
     """Carrega os caminhos sem impor onde as imagens devem ser armazenadas."""
 
     config_path = config_path.expanduser().resolve()
 
-    with config_path.open(encoding="utf-8") as config_file:
-        config = json.load(config_file)
+    try:
 
-    images = config["images"]
+        with config_path.open(encoding="utf-8") as config_file:
+            config = json.load(config_file)
+
+    except OSError as error:
+        raise DeviceConfigError(
+            f"[X] unable to read device configuration: {config_path}"
+        ) from error
+    except json.JSONDecodeError as error:
+        raise DeviceConfigError(
+            f"[X] invalid JSON in device configuration at line {error.lineno}, column {error.colno}"
+        ) from error
+
+    images = read_image_values(config)
 
     return DeviceImages(
 
