@@ -27,6 +27,7 @@
 
 #include "qemu/osdep.h"
 #include "hw/virtio/teleport-express.h"
+#include "sysemu/runstate.h"
 #include "ui/console.h"
 #include "ui/input.h"
 #include "ui/sdl2.h"
@@ -280,9 +281,112 @@ static LRESULT CALLBACK sdl2_windows_preview_proc( HWND window, UINT message, WP
         
         break;
 
+    case WM_CLOSE:
+        fprintf(stderr, "sdl2 preview: WM_CLOSE window=%p stopping=%d\n",
+                window, preview ? preview->stopping : -1);
+        fflush(stderr);
+        qemu_system_shutdown_request(SHUTDOWN_CAUSE_HOST_UI);
+        DestroyWindow(window);
+        return 0;
+
+    case WM_DESTROY:
+        fprintf(stderr, "sdl2 preview: WM_DESTROY window=%p\n", window);
+        fflush(stderr);
+        PostQuitMessage(0);
+        return 0;
+
     }
 
     return DefWindowProcW(window, message, wparam, lparam);
+}
+
+/*
+ * Mantém criação, repaint e mensagens da janela nativa fora da main loop do
+ * QEMU. O framebuffer compartilhado continua protegido por preview->lock.
+ */
+static gpointer sdl2_windows_preview_thread( gpointer opaque ) {
+
+    Sdl2WindowsPreview *preview = opaque;
+    HINSTANCE instance = GetModuleHandleW(NULL);
+    const wchar_t class_name[] = L"QemuHarmonyTeleportPreview";
+    WNDCLASSEXW window_class = {
+    
+        .cbSize = sizeof(window_class),
+        .style = CS_HREDRAW | CS_VREDRAW,
+        .lpfnWndProc = sdl2_windows_preview_proc,
+        .hInstance = instance,
+        .hCursor = LoadCursor(NULL, IDC_ARROW),
+        .hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH),
+        .lpszClassName = class_name,
+    
+    };
+
+    RegisterClassExW(&window_class);
+
+    {
+
+        RECT work_area;
+        int client_height = preview->height;
+        int client_width = preview->width;
+        RECT rect;
+        MSG message;
+        BOOL message_result;
+
+        if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &work_area, 0)) {
+
+            int maximum_height = (work_area.bottom - work_area.top) * 9 / 10;
+
+            if (client_height > maximum_height) {
+
+                client_height = maximum_height;
+                client_width = (int)((int64_t)preview->width * client_height /
+                                     preview->height);
+
+            }
+
+        }
+
+        rect = (RECT) { 0, 0, client_width, client_height };
+        AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
+        // Janela SDL - TITULO
+        preview->window = CreateWindowExW(0, class_name, L"HarmonyOS Next - Keowu.re@Huawei", WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, rect.right - rect.left, rect.bottom - rect.top, NULL, NULL, instance, preview);
+
+        /* A inicialização aguarda este sinal antes de consultar a janela. */
+        g_mutex_lock(&preview->lock);
+        preview->window_ready = true;
+        g_cond_signal(&preview->ready);
+        g_mutex_unlock(&preview->lock);
+
+        if (!preview->window) {
+
+            fprintf(stderr, "sdl2 preview: CreateWindowEx failed error=%lu\n",
+                    GetLastError());
+            fflush(stderr);
+            return NULL;
+
+        }
+
+        SetTimer(preview->window, 1, 1000, NULL);
+
+        while ((message_result = GetMessageW(&message, NULL, 0, 0)) > 0) {
+
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+
+        }
+
+        fprintf(stderr,
+                "sdl2 preview: GetMessage ended result=%d error=%lu"
+                " window=%p valid=%d stopping=%d\n",
+                (int)message_result, GetLastError(), preview->window,
+                IsWindow(preview->window), preview->stopping);
+
+        fflush(stderr);
+        KillTimer(preview->window, 1);
+
+    }
+
+    return NULL;
 }
 
 #endif
