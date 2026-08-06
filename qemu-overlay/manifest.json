@@ -68,6 +68,12 @@
       "source": "replace/scripts/symlink-install-tree.py",
       "destination": "scripts/symlink-install-tree.py",
       "upstream_sha256": "a02aa1a3555231437dc54edfe55fc5958a2d8497a3fe7d9d3e5b96eb42ee338a"
+    },
+    {
+      "operation": "replace",
+      "source": "replace/util/cutils.c",
+      "destination": "util/cutils.c",
+      "upstream_sha256": "534f9b39b8e2ded719f94e8a6075ab87d2e5e5a5c307198b5cb72cbab35e4b62"
     }
   ]
 }
