@@ -56,6 +56,12 @@
       "source": "replace/ui/sdl2-gl.c",
       "destination": "ui/sdl2-gl.c",
       "upstream_sha256": "7614d13e4bd20df0298bcfeece4d593d550229057ccc473624fbcaf49bb8c02c"
+    },
+    {
+      "operation": "replace",
+      "source": "replace/scripts/shaderinclude.pl",
+      "destination": "scripts/shaderinclude.pl",
+      "upstream_sha256": "15aabb88ff8d749fa2d086fce147b3dc2a230d026f79b4cdd81d352eb086436f"
     }
   ]
 }
