@@ -579,6 +579,173 @@ static SDL_Rect sdl2_linux_preview_content_rect( int window_width, int window_he
     return content;
 }
 
+static void sdl2_linux_preview_redraw( void ) {
+
+    Sdl2LinuxPreview *preview = &sdl2_linux_preview;
+    SDL_Rect content;
+    int window_width;
+    int window_height;
+
+    if (!preview->window || !preview->renderer || !preview->texture) {
+
+        return;
+    }
+
+    SDL_GetWindowSize(preview->window, &window_width, &window_height);
+    content = sdl2_linux_preview_content_rect(window_width, window_height);
+    SDL_SetRenderDrawColor(preview->renderer, 0, 0, 0, 255);
+    SDL_RenderClear(preview->renderer);
+    SDL_RenderCopy(preview->renderer, preview->texture, NULL, &content);
+    SDL_RenderPresent(preview->renderer);
+
+}
+
+static void sdl2_linux_preview_shutdown( void ) {
+
+    Sdl2LinuxPreview *preview = &sdl2_linux_preview;
+
+    if (preview->texture) {
+
+        SDL_DestroyTexture(preview->texture);
+
+    }
+
+    if (preview->renderer) {
+
+        SDL_DestroyRenderer(preview->renderer);
+
+    }
+
+    if (preview->window) {
+
+        SDL_DestroyWindow(preview->window);
+
+    }
+
+    g_free(preview->pixels);
+    memset(preview, 0, sizeof(*preview));
+
+}
+
+static bool sdl2_linux_preview_show( SDL_Window *source_window, int width, int height ) {
+
+    Sdl2LinuxPreview *preview = &sdl2_linux_preview;
+    SDL_Rect usable = { 0, 0, 1280, 720 };
+    int window_width = width;
+    int window_height = height;
+    int maximum_height;
+
+    if (preview->window) {
+
+        return true;
+    }
+
+    if (SDL_GetDisplayUsableBounds(0, &usable) != 0) {
+
+        SDL_GetDisplayBounds(0, &usable);
+
+    }
+
+    maximum_height = usable.h * 9 / 10;
+
+    if (window_height > maximum_height) {
+
+        window_height = maximum_height;
+        window_width = (int)((int64_t)width * window_height / height);
+
+    }
+
+    preview->window = SDL_CreateWindow("HarmonyOS Next - Keowu.re@Huawei", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, window_width, window_height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN);
+
+    if (!preview->window) {
+
+        fprintf(stderr, "sdl2 linux preview: window creation failed: %s\n", SDL_GetError());
+
+        return false;
+    }
+
+    /* O renderer software evita compartilhar estado com o contexto do guest. */
+    preview->renderer = SDL_CreateRenderer(preview->window, -1, SDL_RENDERER_SOFTWARE);
+
+    if (!preview->renderer) {
+
+        fprintf(stderr, "sdl2 linux preview: renderer creation failed: %s\n", SDL_GetError());
+        sdl2_linux_preview_shutdown();
+        
+        return false;
+    }
+
+    preview->texture = SDL_CreateTexture(preview->renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
+
+    if (!preview->texture) {
+
+        fprintf(stderr, "sdl2 linux preview: texture creation failed: %s\n", SDL_GetError());
+        sdl2_linux_preview_shutdown();
+        
+        return false;
+    }
+
+    SDL_SetTextureBlendMode(preview->texture, SDL_BLENDMODE_NONE);
+    preview->width = width;
+    preview->height = height;
+    preview->pixels = g_malloc0((size_t)width * height * 4);
+    SDL_HideWindow(source_window);
+    preview->source_window_hidden = true;
+    atexit(sdl2_linux_preview_shutdown);
+    
+    return true;
+}
+
+static void sdl2_linux_preview_readback( struct sdl2_console *scon ) {
+
+    Sdl2LinuxPreview *preview = &sdl2_linux_preview;
+    GLint old_read_framebuffer;
+    GLint old_pack_alignment;
+    size_t row_bytes;
+    uint8_t *temporary;
+
+    if (!sdl2_linux_preview_show(scon->real_window, scon->w, scon->h)) {
+
+        return;
+    }
+
+    preview->console = scon;
+
+    if (preview->width != scon->w || preview->height != scon->h) {
+
+        return;
+    }
+
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &old_read_framebuffer);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &old_pack_alignment);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, scon->guest_fb.framebuffer);
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, preview->width, preview->height, GL_BGRA, GL_UNSIGNED_BYTE, preview->pixels);
+    glPixelStorei(GL_PACK_ALIGNMENT, old_pack_alignment);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, old_read_framebuffer);
+
+    /* glReadPixels entrega as linhas na orientação oposta à textura SDL. */
+    row_bytes = (size_t)preview->width * 4;
+    temporary = g_malloc(row_bytes);
+
+    for (int y = 0; y < preview->height / 2; y++) {
+
+        uint8_t *top = preview->pixels + (size_t)y * row_bytes;
+        uint8_t *bottom = preview->pixels + (size_t)(preview->height - 1 - y) * row_bytes;
+
+        memcpy(temporary, top, row_bytes);
+        memcpy(top, bottom, row_bytes);
+        memcpy(bottom, temporary, row_bytes);
+
+    }
+
+    g_free(temporary);
+    SDL_UpdateTexture(preview->texture, NULL, preview->pixels, preview->width * 4);
+    sdl2_linux_preview_redraw();
+
+}
+
 #endif
 
 static void sdl2_set_scanout_mode(struct sdl2_console *scon, bool scanout) {
@@ -808,6 +975,8 @@ void sdl2_gl_scanout_texture(DisplayChangeListener *dcl, uint32_t backing_id, bo
 #ifdef _WIN32
     /* Atualiza a preview com as dimensões reais publicadas pelo guest. */
     sdl2_windows_preview_show(scon->real_window, backing_width, backing_height);
+#elif defined(__linux__)
+    sdl2_linux_preview_show(scon->real_window, backing_width, backing_height);
 #endif
 
     /* O contexto WGL/GLX não deve permanecer associado a esta thread. */
@@ -857,6 +1026,8 @@ void sdl2_gl_scanout_flush(DisplayChangeListener *dcl, uint32_t x, uint32_t y, u
 #ifdef _WIN32
     /* Copia o framebuffer completo antes que o swap substitua o backbuffer. */
     sdl2_windows_preview_readback(scon->real_window, ww, wh);
+#elif defined(__linux__)
+    sdl2_linux_preview_readback(scon);
 #endif
 
     SDL_GL_SwapWindow(scon->real_window);
