@@ -389,6 +389,71 @@ static gpointer sdl2_windows_preview_thread( gpointer opaque ) {
     return NULL;
 }
 
+static void sdl2_windows_preview_shutdown( void ) {
+
+    Sdl2WindowsPreview *preview = &sdl2_windows_preview;
+
+    if (!preview->initialized) {
+
+        return;
+
+    }
+
+    g_mutex_lock(&preview->lock);
+    preview->stopping = true;
+    g_mutex_unlock(&preview->lock);
+
+    if (preview->window) {
+
+        PostMessageW(preview->window, WM_CLOSE, 0, 0);
+
+    }
+
+    if (preview->thread) {
+
+        g_thread_join(preview->thread);
+
+    }
+
+    g_free(preview->pixels);
+    g_cond_clear(&preview->ready);
+    g_mutex_clear(&preview->lock);
+    memset(preview, 0, sizeof(*preview));
+
+}
+
+/* Inicializa a preview uma única vez e aguarda a thread publicar a janela. */
+static bool sdl2_windows_preview_init( int width, int height ) {
+
+    Sdl2WindowsPreview *preview = &sdl2_windows_preview;
+
+    if (preview->initialized) {
+
+        return preview->window != NULL;
+
+    }
+
+    g_mutex_init(&preview->lock);
+    g_cond_init(&preview->ready);
+    preview->width = width;
+    preview->height = height;
+    preview->initialized = true;
+    preview->thread = g_thread_new("qemu-gdi-preview", sdl2_windows_preview_thread, preview);
+
+    g_mutex_lock(&preview->lock);
+
+    while (!preview->window_ready) {
+
+        g_cond_wait(&preview->ready, &preview->lock);
+
+    }
+
+    g_mutex_unlock(&preview->lock);
+    atexit(sdl2_windows_preview_shutdown);
+    
+    return preview->window != NULL;
+}
+
 #endif
 
 static void sdl2_set_scanout_mode(struct sdl2_console *scon, bool scanout) {
