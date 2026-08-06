@@ -545,6 +545,11 @@ typedef struct Sdl2LinuxPreview {
     int height;
     bool source_window_hidden;
     bool pressed;
+    bool auto_unlock_enabled;
+    bool auto_unlock_started;
+    bool auto_unlock_finished;
+    int auto_unlock_step;
+    int64_t auto_unlock_after;
 
 } Sdl2LinuxPreview;
 
@@ -597,6 +602,52 @@ static void sdl2_linux_preview_redraw( void ) {
     SDL_RenderClear(preview->renderer);
     SDL_RenderCopy(preview->renderer, preview->texture, NULL, &content);
     SDL_RenderPresent(preview->renderer);
+
+}
+
+/*
+ * Executa um swipe vertical gradual depois que o primeiro boot teve tempo para
+ * apresentar a lock screen. O recurso é opt-in para não interferir em sessões
+ * usadas para observar manualmente o processo de inicialização.
+ */
+static void sdl2_linux_preview_auto_unlock( void ) {
+
+    Sdl2LinuxPreview *preview = &sdl2_linux_preview;
+    const int steps = 14;
+    int64_t now = g_get_monotonic_time();
+    int start_y;
+    int end_y;
+    int y;
+    bool pressed;
+
+    if (!preview->auto_unlock_enabled || preview->auto_unlock_finished || now < preview->auto_unlock_after) {
+
+        return;
+    }
+
+    if (!preview->auto_unlock_started) {
+
+        preview->auto_unlock_started = true;
+        fprintf(stderr, "sdl2 linux preview: dismissing lockscreen\n");
+        fflush(stderr);
+
+    }
+
+    start_y = preview->height * 9 / 10;
+    end_y = preview->height / 4;
+    y = start_y + (end_y - start_y) * preview->auto_unlock_step / steps;
+    pressed = preview->auto_unlock_step < steps;
+    teleport_express_queue_touch(preview->width / 2, y, preview->width, preview->height, pressed);
+    preview->auto_unlock_step++;
+    preview->auto_unlock_after = now + 30 * 1000;
+
+    if (!pressed) {
+
+        preview->auto_unlock_finished = true;
+        fprintf(stderr, "sdl2 linux preview: automatic unlock completed\n");
+        fflush(stderr);
+
+    }
 
 }
 
@@ -689,6 +740,8 @@ static bool sdl2_linux_preview_show( SDL_Window *source_window, int width, int h
     preview->width = width;
     preview->height = height;
     preview->pixels = g_malloc0((size_t)width * height * 4);
+    preview->auto_unlock_enabled = g_strcmp0(g_getenv("TELEPORT_AUTO_UNLOCK"), "1") == 0;
+    preview->auto_unlock_after = g_get_monotonic_time() + 35 * G_USEC_PER_SEC;
     SDL_HideWindow(source_window);
     preview->source_window_hidden = true;
     atexit(sdl2_linux_preview_shutdown);
@@ -743,6 +796,7 @@ static void sdl2_linux_preview_readback( struct sdl2_console *scon ) {
     g_free(temporary);
     SDL_UpdateTexture(preview->texture, NULL, preview->pixels, preview->width * 4);
     sdl2_linux_preview_redraw();
+    sdl2_linux_preview_auto_unlock();
 
 }
 
@@ -968,6 +1022,10 @@ void sdl2_gl_refresh(DisplayChangeListener *dcl) {
     }
     
     sdl2_poll_events(scon);
+
+#ifdef __linux__
+    sdl2_linux_preview_auto_unlock();
+#endif
 
 }
 
