@@ -746,6 +746,112 @@ static void sdl2_linux_preview_readback( struct sdl2_console *scon ) {
 
 }
 
+bool sdl2_linux_preview_handle_event( SDL_Event *event ) {
+
+    Sdl2LinuxPreview *preview = &sdl2_linux_preview;
+    uint32_t window_id;
+    int x;
+    int y;
+    bool pressed;
+    SDL_Rect content;
+    int window_width;
+    int window_height;
+
+    if (!preview->window) {
+
+        return false;
+    }
+
+    /* Extrai o identificador conforme a união SDL usada pelo evento. */
+    if (event->type == SDL_KEYDOWN || event->type == SDL_KEYUP) {
+
+        window_id = event->key.windowID;
+
+    } else if (event->type == SDL_MOUSEMOTION) {
+
+        window_id = event->motion.windowID;
+
+    } else if (event->type == SDL_MOUSEBUTTONDOWN || event->type == SDL_MOUSEBUTTONUP) {
+
+        window_id = event->button.windowID;
+
+    } else if (event->type == SDL_WINDOWEVENT) {
+
+        window_id = event->window.windowID;
+
+    } else {
+
+        return false;
+    }
+
+    if (window_id != SDL_GetWindowID(preview->window)) {
+
+        return false;
+    }
+
+    if (event->type == SDL_KEYDOWN || event->type == SDL_KEYUP) {
+
+        return preview->console && sdl2_process_host_key(preview->console, &event->key);
+    }
+
+    if (event->type == SDL_WINDOWEVENT) {
+
+        if (event->window.event == SDL_WINDOWEVENT_CLOSE) {
+
+            qemu_system_shutdown_request(SHUTDOWN_CAUSE_HOST_UI);
+
+        } else if (event->window.event == SDL_WINDOWEVENT_EXPOSED || event->window.event == SDL_WINDOWEVENT_RESIZED) {
+
+            sdl2_linux_preview_redraw();
+
+        }
+
+        return true;
+    }
+
+    /* Movimento sem um gesto iniciado é consumido, mas não chega ao guest. */
+    if (event->type == SDL_MOUSEMOTION && !preview->pressed) {
+
+        return true;
+    }
+
+    if (event->type == SDL_MOUSEMOTION) {
+
+        x = event->motion.x;
+        y = event->motion.y;
+        pressed = true;
+
+    } else {
+
+        if (event->button.button != SDL_BUTTON_LEFT) {
+
+            return true;
+        }
+
+        x = event->button.x;
+        y = event->button.y;
+        pressed = event->type == SDL_MOUSEBUTTONDOWN;
+
+    }
+
+    SDL_GetWindowSize(preview->window, &window_width, &window_height);
+    content = sdl2_linux_preview_content_rect(window_width, window_height);
+
+    /* O início do gesto precisa ocorrer dentro da imagem do telefone. */
+    if (pressed && !preview->pressed && (x < content.x || x >= content.x + content.w || y < content.y || y >= content.y + content.h)) {
+
+        return true;
+    }
+
+    x = CLAMP(x, content.x, content.x + content.w - 1) - content.x;
+    y = CLAMP(y, content.y, content.y + content.h - 1) - content.y;
+    preview->pressed = pressed;
+    SDL_CaptureMouse(pressed ? SDL_TRUE : SDL_FALSE);
+    teleport_express_queue_touch(x, y, content.w, content.h, pressed);
+    
+    return true;
+}
+
 #endif
 
 static void sdl2_set_scanout_mode(struct sdl2_console *scon, bool scanout) {
