@@ -532,6 +532,53 @@ static void sdl2_windows_preview_readback( SDL_Window *source_window, int width,
 
 }
 
+#elif defined(__linux__)
+
+typedef struct Sdl2LinuxPreview {
+
+    SDL_Window *window;
+    SDL_Renderer *renderer;
+    SDL_Texture *texture;
+    uint8_t *pixels;
+    struct sdl2_console *console;
+    int width;
+    int height;
+    bool source_window_hidden;
+    bool pressed;
+
+} Sdl2LinuxPreview;
+
+static Sdl2LinuxPreview sdl2_linux_preview;
+
+/*
+ * Calcula a região ocupada pelo telefone dentro da janela SDL de preview. O
+ * espaço excedente vira letterbox e nunca participa do mapeamento de touch.
+ */
+static SDL_Rect sdl2_linux_preview_content_rect( int window_width, int window_height ) {
+
+    Sdl2LinuxPreview *preview = &sdl2_linux_preview;
+    SDL_Rect content = { 0, 0, window_width, window_height };
+
+    if (preview->width <= 0 || preview->height <= 0 || window_width <= 0 || window_height <= 0) {
+
+        return content;
+    }
+
+    if ((int64_t)window_width * preview->height > (int64_t)window_height * preview->width) {
+
+        content.w = (int)((int64_t)window_height * preview->width / preview->height);
+        content.x = (window_width - content.w) / 2;
+
+    } else {
+
+        content.h = (int)((int64_t)window_width * preview->height / preview->width);
+        content.y = (window_height - content.h) / 2;
+
+    }
+
+    return content;
+}
+
 #endif
 
 static void sdl2_set_scanout_mode(struct sdl2_console *scon, bool scanout) {
