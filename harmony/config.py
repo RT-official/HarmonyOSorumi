@@ -60,6 +60,20 @@ def read_image_values(config: object) -> Mapping[str, str]:
     return images
 
 
+def validate_device_images(images: DeviceImages) -> None:
+
+    missing = [
+        f"{name}: {getattr(images, name)}"
+        for name in IMAGE_NAMES
+        if not getattr(images, name).is_file()
+    ]
+
+    if missing:
+        details = "\n".join(f"- {item}" for item in missing)
+
+        raise DeviceConfigError(f"[X] device image files were not found:\n{details}")
+
+
 def load_device_images(config_path: Path) -> DeviceImages:
     """Carrega os caminhos sem impor onde as imagens devem ser armazenadas."""
 
@@ -81,7 +95,7 @@ def load_device_images(config_path: Path) -> DeviceImages:
 
     images = read_image_values(config)
 
-    return DeviceImages(
+    device_images = DeviceImages(
 
         kernel=resolve_image_path(config_path, images["kernel"]),
         ramdisk=resolve_image_path(config_path, images["ramdisk"]),
@@ -92,3 +106,7 @@ def load_device_images(config_path: Path) -> DeviceImages:
         cache=resolve_image_path(config_path, images["cache"]),
 
     )
+
+    validate_device_images(device_images)
+
+    return device_images
