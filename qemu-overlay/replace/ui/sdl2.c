@@ -884,6 +884,16 @@ void sdl2_poll_events(struct sdl2_console *scon) {
     }
 
     while (SDL_PollEvent(ev)) {
+
+#if defined(CONFIG_OPENGL) && defined(__linux__)
+        /* A preview consome somente eventos associados à sua própria janela. */
+        if (sdl2_linux_preview_handle_event(ev)) {
+
+            idle = 0;
+            continue;
+
+        }
+#endif
     
         switch (ev->type) {
         
