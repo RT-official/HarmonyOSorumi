@@ -62,6 +62,12 @@
       "source": "replace/scripts/shaderinclude.pl",
       "destination": "scripts/shaderinclude.pl",
       "upstream_sha256": "15aabb88ff8d749fa2d086fce147b3dc2a230d026f79b4cdd81d352eb086436f"
+    },
+    {
+      "operation": "replace",
+      "source": "replace/scripts/symlink-install-tree.py",
+      "destination": "scripts/symlink-install-tree.py",
+      "upstream_sha256": "a02aa1a3555231437dc54edfe55fc5958a2d8497a3fe7d9d3e5b96eb42ee338a"
     }
   ]
 }
