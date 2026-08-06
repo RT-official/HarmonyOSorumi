@@ -1,0 +1,54 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectPaths:
+    """
+    Essa classe vai centralizar somente os caminhos controlados pelo projeto.
+    As imagens do HarmonyOS não fazem parte desta estrutura. Elas serão informadas pelo usuário quando um dispositivo for configurado 
+    a partir dos arquivos .img de imagens do harmony os vindo lá do repositório do github ou dos arquivos qcow extraídos
+    por um emulador oficial da huawei e assim por diante.
+    """
+
+    root: Path
+
+    @classmethod
+    def discover(cls) -> ProjectPaths:
+
+        return cls(root=Path(__file__).resolve().parent.parent)
+
+    @property
+    def workspace(self) -> Path:
+
+        return self.root / "workspace"
+
+    @property
+    def runtime(self) -> Path:
+
+        return self.root / "runtime"
+
+    @property
+    def logs(self) -> Path:
+
+        return self.root / "logs"
+
+    @property
+    def qemu_worktree(self) -> Path:
+
+        return self.workspace / "qemu-7.1"
+
+    @property
+    def qemu_build(self) -> Path:
+
+        return self.qemu_worktree / "build"
+
+    @property
+    def qemu_binary(self) -> Path:
+
+        executable = "qemu-system-x86_64.exe" if os.name == "nt" else "qemu-system-x86_64"
+
+        return self.qemu_build / executable
