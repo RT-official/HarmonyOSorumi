@@ -70,6 +70,72 @@ def process_is_running(pid: int) -> bool:
     return True
 
 
+def windows_process_path(pid: int) -> Path | None:
+    """Obtém o executável associado ao PID sem depender de ferramentas externas."""
+
+    from ctypes import wintypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    )
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+    handle = kernel32.OpenProcess(0x1000, False, pid)
+
+    if not handle:
+
+        return None
+
+    try:
+
+        buffer = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(len(buffer))
+
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+
+            return None
+
+        return Path(buffer.value)
+
+    finally:
+
+        kernel32.CloseHandle(handle)
+
+
+def process_matches_binary(pid: int, binary: Path) -> bool:
+
+    if not process_is_running(pid):
+
+        return False
+
+    if os.name == "nt":
+
+        process_path = windows_process_path(pid)
+
+        if process_path is None:
+
+            return False
+
+        return str(process_path.resolve()).casefold() == str(binary.resolve()).casefold()
+
+    try:
+
+        process_path = Path(f"/proc/{pid}/exe").resolve(strict=True)
+
+    except OSError:
+
+        return False
+
+    return process_path == binary.resolve()
+
+
 def require_qemu_binary(paths: ProjectPaths) -> Path:
 
     binary = paths.qemu_binary
