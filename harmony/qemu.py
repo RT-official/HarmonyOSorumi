@@ -117,3 +117,20 @@ def build_serial_arguments(log_path: Path) -> list[str]:
         f"file:{log_path}",
 
     ]
+
+
+def build_network_arguments() -> list[str]:
+    """
+    Conecta o adaptador esperado pelo guest ao backend de rede do usuário.
+    Esta topologia não depende de TAP, bridge ou privilégios administrativos
+    no Linux e no Windows.
+    """
+
+    return [
+
+        "-netdev",
+        "user,id=net0",
+        "-device",
+        "e1000,netdev=net0",
+
+    ]
