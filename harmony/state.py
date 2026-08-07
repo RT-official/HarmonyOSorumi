@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,3 +15,28 @@ class RuntimeState:
     pid: int
     config_path: Path
     hdc_port: int
+
+
+def save_runtime_state(path: Path, state: RuntimeState) -> None:
+    """
+    Substitui o estado somente depois que o JSON completo foi gravado.
+    Isso evita deixar um arquivo parcial se a escrita for interrompida.
+    """
+
+    temporary = path.with_name(f"{path.name}.tmp")
+    content = json.dumps(
+
+        {
+
+            "version": 1,
+            "pid": state.pid,
+            "config": str(state.config_path),
+            "hdc_port": state.hdc_port,
+
+        },
+        indent=2,
+
+    )
+
+    temporary.write_text(f"{content}\n", encoding="utf-8")
+    temporary.replace(path)
