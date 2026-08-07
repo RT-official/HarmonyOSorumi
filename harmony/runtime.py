@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import ctypes
 import os
+import subprocess
 from pathlib import Path
 
+from harmony.device import DeviceImages, MachineOptions
 from harmony.paths import ProjectPaths
-from harmony.state import RuntimeState, load_runtime_state
+from harmony.qemu import HDC_HOST_PORT, build_qemu_command
+from harmony.state import RuntimeState, load_runtime_state, save_runtime_state
 
 
 class RuntimePreparationError(RuntimeError):
@@ -171,6 +174,70 @@ def require_qemu_binary(paths: ProjectPaths) -> Path:
         raise RuntimePreparationError(f"[X] QEMU binary is not executable: {binary}")
 
     return binary
+
+
+def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, options: MachineOptions, hdc_port: int = HDC_HOST_PORT,) -> RuntimeState:
+    """Inicia uma instância gerenciada e persiste os dados para outros comandos."""
+
+    prepare_runtime(paths)
+    binary = require_qemu_binary(paths)
+    active = load_active_runtime_state(paths)
+
+    if active is not None:
+
+        raise RuntimePreparationError(f"[X] HarmonyOS is already running with PID {active.pid}")
+
+    command = build_qemu_command(
+
+        binary,
+        images,
+        options,
+        paths.serial_log,
+        hdc_port,
+
+    )
+    creation_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0,)
+
+    try:
+
+        with paths.qemu_console_log.open("wb") as console_log:
+
+            process = subprocess.Popen(
+
+                command,
+                cwd=binary.parent,
+                stdin=subprocess.DEVNULL,
+                stdout=console_log,
+                stderr=subprocess.STDOUT,
+                creationflags=creation_flags,
+                start_new_session=os.name != "nt",
+                close_fds=True,
+
+            )
+
+    except OSError as error:
+
+        raise RuntimePreparationError(f"[X] unable to start QEMU: {error}") from error
+
+    state = RuntimeState(
+
+        pid=process.pid,
+        config_path=config_path.expanduser().resolve(),
+        hdc_port=hdc_port,
+
+    )
+
+    try:
+
+        save_runtime_state(paths.state_file, state)
+
+    except OSError as error:
+
+        process.terminate()
+
+        raise RuntimePreparationError(f"[X] unable to save runtime state: {error}") from error
+
+    return state
 
 
 def prepare_runtime(paths: ProjectPaths) -> None:
