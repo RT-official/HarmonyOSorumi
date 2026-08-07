@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from harmony.device import DeviceImages, MachineOptions
 
 
@@ -99,5 +101,19 @@ def build_display_arguments() -> list[str]:
         "none",
         "-device",
         "teleport",
+
+    ]
+
+
+def build_serial_arguments(log_path: Path) -> list[str]:
+    """
+    Redireciona o console serial do kernel para um arquivo controlado pelo
+    runtime sem ocupar a entrada e a saída do terminal do usuário.
+    """
+
+    return [
+
+        "-serial",
+        f"file:{log_path}",
 
     ]
