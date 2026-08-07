@@ -130,6 +130,10 @@ def build_network_arguments(hdc_port: int = HDC_HOST_PORT) -> list[str]:
     host e alcança a porta 5555 observada no guest oficial.
     """
 
+    if not 1 <= hdc_port <= 65535:
+
+        raise ValueError(f"[X] invalid HDC host port: {hdc_port}")
+
     return [
 
         "-netdev",
