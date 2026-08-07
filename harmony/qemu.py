@@ -79,3 +79,25 @@ def build_machine_arguments(images: DeviceImages, options: MachineOptions,) -> l
         KERNEL_COMMAND_LINE,
 
     ]
+
+
+def build_display_arguments() -> list[str]:
+    """
+    Entrega a saída gráfica exclusivamente ao dispositivo Teleport.
+    O SDL fornece a janela nativa nos dois hosts e o OpenGL mantém o caminho
+    de scanout usado pelo compositor do HarmonyOS.
+    """
+
+    return [
+
+        "-display",
+        "sdl,gl=on",
+        "-monitor",
+        "none",
+        "-no-reboot",
+        "-vga",
+        "none",
+        "-device",
+        "teleport",
+
+    ]
