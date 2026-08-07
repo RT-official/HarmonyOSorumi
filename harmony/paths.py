@@ -37,6 +37,16 @@ class ProjectPaths:
         return self.root / "logs"
 
     @property
+    def state_file(self) -> Path:
+
+        return self.runtime / "state.json"
+
+    @property
+    def serial_log(self) -> Path:
+
+        return self.logs / "harmony-serial.log"
+
+    @property
     def qemu_worktree(self) -> Path:
 
         return self.workspace / "qemu-7.1"
