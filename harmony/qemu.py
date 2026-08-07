@@ -25,6 +25,9 @@ DISK_ORDER = (
 
 )
 
+HDC_HOST = "127.0.0.1"
+HDC_HOST_PORT = 8711
+HDC_GUEST_PORT = 5555
 
 def build_disk_arguments(images: DeviceImages) -> list[str]:
     """
@@ -119,17 +122,18 @@ def build_serial_arguments(log_path: Path) -> list[str]:
     ]
 
 
-def build_network_arguments() -> list[str]:
+def build_network_arguments(hdc_port: int = HDC_HOST_PORT) -> list[str]:
     """
     Conecta o adaptador esperado pelo guest ao backend de rede do usuário.
     Esta topologia não depende de TAP, bridge ou privilégios administrativos
-    no Linux e no Windows.
+    no Linux e no Windows. O HDC permanece acessível somente pelo loopback do
+    host e alcança a porta 5555 observada no guest oficial.
     """
 
     return [
 
         "-netdev",
-        "user,id=net0",
+        f"user,id=net0,hostfwd=tcp:{HDC_HOST}:{hdc_port}-:{HDC_GUEST_PORT}",
         "-device",
         "e1000,netdev=net0",
 
