@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import ctypes
 import os
+import socket
 import subprocess
 import time
 from pathlib import Path
 
 from harmony.device import DeviceImages, MachineOptions
 from harmony.paths import ProjectPaths
-from harmony.qemu import HDC_HOST_PORT, build_qemu_command
+from harmony.qemu import HDC_HOST, HDC_HOST_PORT, build_qemu_command
 from harmony.state import RuntimeState, load_runtime_state, save_runtime_state
 
 
@@ -178,6 +179,19 @@ def require_qemu_binary(paths: ProjectPaths) -> Path:
     return binary
 
 
+def require_hdc_port_available(port: int) -> None:
+
+    try:
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+
+            probe.bind((HDC_HOST, port))
+
+    except OSError as error:
+
+        raise RuntimePreparationError(f"[X] HDC host port is unavailable: {HDC_HOST}:{port}") from error
+
+
 def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, options: MachineOptions, hdc_port: int = HDC_HOST_PORT,) -> RuntimeState:
     """Inicia uma instância gerenciada e persiste os dados para outros comandos."""
 
@@ -188,6 +202,8 @@ def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, opt
     if active is not None:
 
         raise RuntimePreparationError(f"[X] HarmonyOS is already running with PID {active.pid}")
+
+    require_hdc_port_available(hdc_port)
 
     command = build_qemu_command(
 
