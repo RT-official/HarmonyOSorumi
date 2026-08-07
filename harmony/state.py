@@ -17,6 +17,10 @@ class RuntimeState:
     hdc_port: int
 
 
+class RuntimeStateError(ValueError):
+    """Indica que o estado persistido não pode identificar uma execução."""
+
+
 def load_runtime_state(path: Path) -> RuntimeState | None:
     """Reconstrói o estado salvo ou informa que nenhuma execução foi registrada."""
 
@@ -24,13 +28,51 @@ def load_runtime_state(path: Path) -> RuntimeState | None:
 
         return None
 
-    content = json.loads(path.read_text(encoding="utf-8"))
+    try:
+
+        content = json.loads(path.read_text(encoding="utf-8"))
+
+    except OSError as error:
+
+        raise RuntimeStateError(f"[X] unable to read runtime state: {path}") from error
+
+    except json.JSONDecodeError as error:
+
+        raise RuntimeStateError(f"[X] invalid JSON in runtime state: {path}") from error
+
+    if not isinstance(content, dict):
+
+        raise RuntimeStateError("[X] runtime state must be a JSON object")
+
+    if content.get("version") != 1:
+
+        raise RuntimeStateError(f"[X] unsupported runtime state version: {content.get('version')}")
+
+    pid = content.get("pid")
+    config = content.get("config")
+    hdc_port = content.get("hdc_port")
+
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+
+        raise RuntimeStateError(f"[X] invalid QEMU process identifier: {pid}")
+
+    if not isinstance(config, str) or not config.strip():
+
+        raise RuntimeStateError("[X] invalid device configuration in runtime state")
+
+    if (
+        not isinstance(hdc_port, int)
+        or isinstance(hdc_port, bool)
+        or not 1 <= hdc_port <= 65535
+    ):
+
+        raise RuntimeStateError(f"[X] invalid HDC port in runtime state: {hdc_port}")
 
     return RuntimeState(
 
-        pid=content["pid"],
-        config_path=Path(content["config"]),
-        hdc_port=content["hdc_port"],
+        pid=pid,
+        config_path=Path(config),
+        hdc_port=hdc_port,
 
     )
 
