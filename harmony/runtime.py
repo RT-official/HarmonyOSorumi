@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from harmony.paths import ProjectPaths
+from harmony.state import RuntimeState, load_runtime_state
 
 
 class RuntimePreparationError(RuntimeError):
@@ -134,6 +135,27 @@ def process_matches_binary(pid: int, binary: Path) -> bool:
         return False
 
     return process_path == binary.resolve()
+
+
+def load_active_runtime_state(paths: ProjectPaths) -> RuntimeState | None:
+    """
+    Retorna somente estados cujo PID ainda pertence ao QEMU do projeto.
+    Um estado válido, porém antigo, é removido para liberar o próximo boot.
+    """
+
+    state = load_runtime_state(paths.state_file)
+
+    if state is None:
+
+        return None
+
+    if process_matches_binary(state.pid, paths.qemu_binary):
+
+        return state
+
+    paths.state_file.unlink(missing_ok=True)
+
+    return None
 
 
 def require_qemu_binary(paths: ProjectPaths) -> Path:
