@@ -13,6 +13,47 @@ KERNEL_COMMAND_LINE = (
 )
 
 
+DISK_ORDER = (
+
+    "system",
+    "vendor",
+    "sys_prod",
+    "userdata",
+    "cache",
+
+)
+
+
+def build_disk_arguments(images: DeviceImages) -> list[str]:
+    """
+    Preserva a ordem dos discos apresentada ao guest pelo emulador oficial.
+    O HarmonyOS descobre estes volumes pelo barramento VirtIO. Alterar os
+    índices modifica a associação entre partições durante o boot.
+    """
+
+    arguments: list[str] = []
+
+    for index, name in enumerate(DISK_ORDER):
+
+        path = getattr(images, name)
+        node = f"disk{index}"
+
+        arguments.extend(
+
+            [
+
+                "-drive",
+                f"if=none,id={node},file={path},format=qcow2",
+                "-device",
+                f"virtio-blk-pci,drive={node}",
+
+            ]
+
+        )
+
+    return arguments
+
+
 def build_machine_arguments(images: DeviceImages, options: MachineOptions,) -> list[str]:
     """
     Monta somente os argumentos que definem a virtual machine do Harmony OS e seu primeiro estágio.
