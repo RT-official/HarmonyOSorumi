@@ -6,6 +6,49 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from harmony.config import DeviceConfigError, load_device_images
+from harmony.host import UnsupportedHostError, default_machine_options
+from harmony.paths import ProjectPaths
+from harmony.qemu import HDC_HOST_PORT
+from harmony.runtime import RuntimePreparationError, start_qemu
+from harmony.state import RuntimeStateError
+
+
+def command_start(arguments: argparse.Namespace) -> int:
+
+    paths = ProjectPaths.discover()
+
+    try:
+
+        images = load_device_images(arguments.config)
+        options = default_machine_options()
+        state = start_qemu(
+
+            paths,
+            arguments.config,
+            images,
+            options,
+            arguments.hdc_port,
+
+        )
+
+    except (
+    
+        DeviceConfigError,
+        RuntimePreparationError,
+        RuntimeStateError,
+        UnsupportedHostError,
+        ValueError,
+    
+    ) as error:
+
+        print(error, file=sys.stderr)
+
+        return 1
+
+    print(f"[OK] HarmonyOS started with QEMU PID {state.pid}")
+    print(f"State: {paths.state_file}")
+
+    return 0
 
 
 def command_validate(arguments: argparse.Namespace) -> int:
@@ -39,6 +82,29 @@ def create_parser() -> argparse.ArgumentParser:
     )
 
     commands = parser.add_subparsers(dest="command")
+    start = commands.add_parser(
+
+        "start",
+        help="start a managed HarmonyOS guest",
+
+    )
+    start.add_argument(
+
+        "config",
+        type=Path,
+        help="path to the device JSON configuration",
+
+    )
+    start.add_argument(
+
+        "--hdc-port",
+        type=int,
+        default=HDC_HOST_PORT,
+        help="host TCP port forwarded to the guest HDC service",
+
+    )
+    start.set_defaults(handler=command_start)
+
     validate = commands.add_parser(
 
         "validate",
