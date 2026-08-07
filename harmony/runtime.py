@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess
+import time
 from pathlib import Path
 
 from harmony.device import DeviceImages, MachineOptions
@@ -14,6 +15,7 @@ from harmony.state import RuntimeState, load_runtime_state, save_runtime_state
 class RuntimePreparationError(RuntimeError):
     """Indica que os arquivos locais ainda não permitem iniciar o guest."""
 
+QEMU_STARTUP_CHECK_SECONDS = 1.0
 
 def windows_process_is_running(pid: int) -> bool:
     """Consulta o estado do processo sem solicitar permissão para encerrá-lo."""
@@ -236,6 +238,15 @@ def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, opt
         process.terminate()
 
         raise RuntimePreparationError(f"[X] unable to save runtime state: {error}") from error
+
+    time.sleep(QEMU_STARTUP_CHECK_SECONDS)
+    exit_code = process.poll()
+
+    if exit_code is not None:
+
+        paths.state_file.unlink(missing_ok=True)
+
+        raise RuntimePreparationError(f"[X] QEMU exited during startup with code {exit_code} see {paths.qemu_console_log}")
 
     return state
 
