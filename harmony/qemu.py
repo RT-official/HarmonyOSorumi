@@ -142,3 +142,27 @@ def build_network_arguments(hdc_port: int = HDC_HOST_PORT) -> list[str]:
         "e1000,netdev=net0",
 
     ]
+
+
+def build_qemu_command(
+    qemu_binary: Path,
+    images: DeviceImages,
+    options: MachineOptions,
+    serial_log: Path,
+    hdc_port: int = HDC_HOST_PORT,
+) -> list[str]:
+    """
+    Reúne as partes do comando sem iniciar processos ou alterar o filesystem.
+    Esta separação permite inspecionar a invocação completa antes do boot.
+    """
+
+    return [
+
+        str(qemu_binary),
+        *build_machine_arguments(images, options),
+        *build_display_arguments(),
+        *build_serial_arguments(serial_log),
+        *build_network_arguments(hdc_port),
+        *build_disk_arguments(images),
+
+    ]
