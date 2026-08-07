@@ -17,6 +17,24 @@ class RuntimeState:
     hdc_port: int
 
 
+def load_runtime_state(path: Path) -> RuntimeState | None:
+    """Reconstrói o estado salvo ou informa que nenhuma execução foi registrada."""
+
+    if not path.is_file():
+
+        return None
+
+    content = json.loads(path.read_text(encoding="utf-8"))
+
+    return RuntimeState(
+
+        pid=content["pid"],
+        config_path=Path(content["config"]),
+        hdc_port=content["hdc_port"],
+
+    )
+
+
 def save_runtime_state(path: Path, state: RuntimeState) -> None:
     """
     Substitui o estado somente depois que o JSON completo foi gravado.
