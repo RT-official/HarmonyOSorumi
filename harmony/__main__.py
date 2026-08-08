@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from harmony.config import DeviceConfigError, load_device_images
+from harmony.hdc import HdcCommandError, command_output, open_hdc_shell
 from harmony.host import UnsupportedHostError, default_machine_options
 from harmony.paths import ProjectPaths
 from harmony.qemu import HDC_HOST, HDC_HOST_PORT
@@ -13,6 +14,7 @@ from harmony.runtime import (
 
     RuntimePreparationError,
     load_active_runtime_state,
+    require_hdc_binary,
     start_qemu,
     stop_qemu,
 
@@ -110,6 +112,36 @@ def command_stop(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def command_shell(arguments: argparse.Namespace) -> int:
+
+    paths = ProjectPaths.discover()
+
+    try:
+
+        state = load_active_runtime_state(paths)
+
+        if state is None:
+
+            raise RuntimePreparationError("[X] HarmonyOS is not running")
+
+        binary = require_hdc_binary(paths)
+        result = open_hdc_shell(binary, state.hdc_port, arguments.guest_command)
+
+    except (HdcCommandError, RuntimePreparationError, RuntimeStateError) as error:
+
+        print(error, file=sys.stderr)
+
+        return 1
+
+    output = command_output(result)
+
+    if arguments.guest_command and output:
+
+        print(output)
+
+    return 0
+
+
 def command_validate(arguments: argparse.Namespace) -> int:
 
     try:
@@ -171,6 +203,21 @@ def create_parser() -> argparse.ArgumentParser:
 
     )
     status.set_defaults(handler=command_status)
+
+    shell = commands.add_parser(
+
+        "shell",
+        help="open an interactive HDC shell or run a guest command",
+
+    )
+    shell.add_argument(
+
+        "guest_command",
+        nargs=argparse.REMAINDER,
+        help="optional command and arguments executed inside the guest",
+
+    )
+    shell.set_defaults(handler=command_shell)
 
     stop = commands.add_parser(
 
