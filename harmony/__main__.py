@@ -6,7 +6,15 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from harmony.config import DeviceConfigError, load_device_images
-from harmony.hdc import HdcCommandError, command_output, open_hdc_shell, send_hdc_file
+from harmony.hdc import (
+
+    HdcCommandError,
+    command_output,
+    open_hdc_shell,
+    receive_hdc_file,
+    send_hdc_file,
+
+)
 from harmony.host import UnsupportedHostError, default_machine_options
 from harmony.paths import ProjectPaths
 from harmony.qemu import HDC_HOST, HDC_HOST_PORT
@@ -185,6 +193,54 @@ def command_send(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def command_receive(arguments: argparse.Namespace) -> int:
+
+    paths = ProjectPaths.discover()
+    destination = arguments.destination.expanduser().resolve()
+
+    try:
+
+        state = load_active_runtime_state(paths)
+
+        if state is None:
+
+            raise RuntimePreparationError("[X] HarmonyOS is not running")
+
+        binary = require_hdc_binary(paths)
+
+        try:
+
+            destination.parent.mkdir(parents=True, exist_ok=True)
+
+        except OSError as error:
+
+            raise RuntimePreparationError(f"[X] unable to prepare HDC destination: {error}") from error
+
+        result = receive_hdc_file(
+
+            binary,
+            state.hdc_port,
+            arguments.source,
+            destination,
+            arguments.timeout,
+
+        )
+
+    except (HdcCommandError, RuntimePreparationError, RuntimeStateError) as error:
+
+        print(error, file=sys.stderr)
+
+        return 1
+
+    output = command_output(result)
+
+    if output:
+
+        print(output)
+
+    return 0
+
+
 def command_validate(arguments: argparse.Namespace) -> int:
 
     try:
@@ -290,6 +346,35 @@ def create_parser() -> argparse.ArgumentParser:
 
     )
     send.set_defaults(handler=command_send)
+
+    receive = commands.add_parser(
+
+        "recv",
+        help="receive a HarmonyOS guest file on the host",
+
+    )
+    receive.add_argument(
+
+        "source",
+        help="path to the file inside the guest",
+
+    )
+    receive.add_argument(
+
+        "destination",
+        type=Path,
+        help="destination path on the host",
+
+    )
+    receive.add_argument(
+
+        "--timeout",
+        type=float,
+        default=180,
+        help="maximum transfer time in seconds",
+
+    )
+    receive.set_defaults(handler=command_receive)
 
     stop = commands.add_parser(
 
