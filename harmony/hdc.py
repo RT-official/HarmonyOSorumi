@@ -87,3 +87,36 @@ def open_hdc_shell(binary: Path, port: int, command: list[str],) -> subprocess.C
         raise HdcCommandError(f"[X] HDC shell failed: {details}")
 
     return result
+
+
+def _transfer_hdc_file(binary: Path, port: int, operation: str, source: str, destination: str, timeout: float = 180,) -> subprocess.CompletedProcess[str]:
+    """Transfere um arquivo sem delegar a montagem do comando ao shell do host."""
+
+    connect_hdc(binary, port)
+    result = run_hdc(
+
+        binary,
+        ["-t", hdc_target(port), "file", operation, source, destination],
+        timeout=timeout,
+
+    )
+
+    if not command_succeeded(result):
+
+        details = command_output(result) or f"exit code {result.returncode}"
+
+        raise HdcCommandError(f"[X] HDC file {operation} failed: {details}")
+
+    return result
+
+
+def send_hdc_file(binary: Path, port: int, source: Path, destination: str, timeout: float = 180,) -> subprocess.CompletedProcess[str]:
+    """Envia um arquivo do host para o HarmonyOS."""
+
+    return _transfer_hdc_file(binary, port, "send", str(source), destination, timeout)
+
+
+def receive_hdc_file(binary: Path, port: int, source: str, destination: Path, timeout: float = 180,) -> subprocess.CompletedProcess[str]:
+    """Recebe um arquivo do HarmonyOS no host."""
+
+    return _transfer_hdc_file(binary, port, "recv", source, str(destination), timeout)
