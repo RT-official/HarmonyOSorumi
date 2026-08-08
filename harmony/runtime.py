@@ -257,6 +257,43 @@ def require_hdc_port_available(port: int) -> None:
         raise RuntimePreparationError(f"[X] HDC host port is unavailable: {HDC_HOST}:{port}") from error
 
 
+def windows_qemu_environment(environment: dict[str, str]) -> dict[str, str]:
+
+    msys2_root = Path(environment.get("MSYS2_ROOT", r"C:\msys64"))
+    runtime_paths = (
+
+        msys2_root / "mingw64" / "bin",
+        msys2_root / "usr" / "bin",
+
+    )
+    missing = [path for path in runtime_paths if not path.is_dir()]
+
+    if missing:
+
+        details = ", ".join(str(path) for path in missing)
+
+        raise RuntimePreparationError(f"[X] MSYS2 runtime directories were not found: {details}")
+
+    environment["PATH"] = os.pathsep.join(
+
+        [*(str(path) for path in runtime_paths), environment.get("PATH", "")]
+
+    )
+
+    return environment
+
+
+def build_qemu_environment() -> dict[str, str]:
+
+    environment = os.environ.copy()
+
+    if os.name == "nt":
+
+        return windows_qemu_environment(environment)
+
+    return environment
+
+
 def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, options: MachineOptions, hdc_port: int = HDC_HOST_PORT,) -> RuntimeState:
     """Inicia uma instância gerenciada e persiste os dados para outros comandos."""
 
@@ -289,6 +326,7 @@ def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, opt
 
                 command,
                 cwd=binary.parent,
+                env=build_qemu_environment(),
                 stdin=subprocess.DEVNULL,
                 stdout=console_log,
                 stderr=subprocess.STDOUT,
