@@ -28,6 +28,7 @@ phone_all_x86/
 hdc/source/
 hdc/build/
 hdc/bin/
+hdc/work/
 
 # IDA databases
 *.id0
