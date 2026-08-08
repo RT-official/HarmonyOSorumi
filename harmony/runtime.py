@@ -244,6 +244,21 @@ def require_qemu_binary(paths: ProjectPaths) -> Path:
     return binary
 
 
+def require_hdc_binary(paths: ProjectPaths) -> Path:
+
+    binary = paths.hdc_binary
+
+    if not binary.is_file():
+
+        raise RuntimePreparationError(f"[X] HDC client was not found: {binary}")
+
+    if os.name != "nt" and not os.access(binary, os.X_OK):
+
+        raise RuntimePreparationError(f"[X] HDC client is not executable: {binary}")
+
+    return binary
+
+
 def require_hdc_port_available(port: int) -> None:
 
     try:
