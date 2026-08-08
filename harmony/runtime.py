@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import signal
 import socket
 import subprocess
 import time
@@ -73,6 +74,54 @@ def process_is_running(pid: int) -> bool:
     except PermissionError:
 
         return True
+
+    return True
+
+
+def windows_terminate_process(pid: int) -> bool:
+    """Encerra o processo usando somente a permissão PROCESS_TERMINATE."""
+
+    from ctypes import wintypes
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel32.TerminateProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+
+    handle = kernel32.OpenProcess(0x0001, False, pid)
+
+    if not handle:
+
+        return False
+
+    try:
+
+        return bool(kernel32.TerminateProcess(handle, 1))
+
+    finally:
+
+        kernel32.CloseHandle(handle)
+
+
+def terminate_process(pid: int) -> bool:
+
+    if pid <= 0:
+
+        return False
+
+    if os.name == "nt":
+
+        return windows_terminate_process(pid)
+
+    try:
+
+        os.kill(pid, signal.SIGTERM)
+
+    except (ProcessLookupError, PermissionError):
+
+        return False
 
     return True
 
