@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,6 +18,8 @@ HDC_COMMIT = "be2e6579c418dc500ca30eec069b6e5327034b99"
 ROOT = Path(__file__).resolve().parent
 WORK_ROOT = ROOT / "work"
 SOURCE_ROOT = WORK_ROOT / "openharmony"
+GENERATED_ROOT = WORK_ROOT / "generated"
+OUTPUT_ROOT = ROOT / "bin"
 
 REPOSITORIES = {
 
@@ -73,6 +77,13 @@ def require_program(name: str) -> None:
     if shutil.which(name) is None:
 
         raise HdcBuildError(f"required program was not found in PATH: {name}")
+
+
+def require_programs(names: tuple[str, ...]) -> None:
+
+    for name in names:
+
+        require_program(name)
 
 
 def clone_repository(relative: str, urls: tuple[str, str], force: bool) -> None:
@@ -145,9 +156,140 @@ def prepare_sources(force: bool = False) -> None:
     print(f"[OK] Official HDC source prepared at {hdc}")
 
 
+def generate_protocol_hash() -> Path:
+    """Executa o gerador oficial para manter cliente e daemon compatíveis."""
+
+    hdc = SOURCE_ROOT / "developtools" / "hdc"
+    generator = hdc / "scripts" / "hdc_hash_gen.py"
+
+    if not generator.is_file():
+
+        raise HdcBuildError("official HDC protocol hash generator was not found")
+
+    GENERATED_ROOT.mkdir(parents=True, exist_ok=True)
+    run(
+
+        [
+
+            sys.executable,
+            str(generator),
+            "-f",
+            "hdc_hash_gen.h",
+            "-i",
+            str(hdc.resolve()) + os.sep,
+            "-o",
+            str(GENERATED_ROOT.resolve()) + os.sep,
+
+        ]
+
+    )
+    header = GENERATED_ROOT / "hdc_hash_gen.h"
+
+    if not header.is_file():
+
+        raise HdcBuildError("official HDC protocol hash generator produced no header")
+
+    return header
+
+
+def replace_build_step(content: str, original: str, replacement: str) -> str:
+
+    if original not in content:
+
+        raise HdcBuildError(f"official Linux build step was not found: {original}")
+
+    return content.replace(original, replacement, 1)
+
+
+def build_linux() -> Path:
+    """Compila o cliente host a partir dos fontes oficiais fixados."""
+
+    require_programs(("bash", "cmake", "gcc", "g++", "git", "make", "perl"))
+
+    if not Path("/usr/include/libusb-1.0").is_dir():
+
+        raise HdcBuildError("libusb headers were not found: install libusb-1.0-0-dev")
+
+    hdc = SOURCE_ROOT / "developtools" / "hdc"
+    generated = generate_protocol_hash().parent
+    script_source = hdc / "scripts" / "build_standalone_linux_host.sh"
+
+    if not script_source.is_file():
+
+        raise HdcBuildError("official standalone Linux build script was not found")
+
+    build_root = WORK_ROOT / "linux"
+    build_root.mkdir(parents=True, exist_ok=True)
+    script = build_root / "build_standalone_linux_host.sh"
+    content = script_source.read_text(encoding="utf-8")
+    replacements = (
+
+        (
+
+            'DEFINES="-DHDC_HOST -DHARMONY_PROJECT"',
+            'DEFINES="-DHDC_HOST -DHARMONY_PROJECT -DHOST_LINUX '
+            '-DHDC_SUPPORT_UART -DUSE_CONFIG_UV_THREADS -DSIZE_THREAD_POOL=128 '
+            '-DOPENSSL_SUPPRESS_DEPRECATED "',
+
+        ),
+        (
+
+            "./Configure no-shared linux-generic64 && make",
+            './Configure no-shared no-tests linux-generic64 && make -j"$(nproc)" build_libs',
+
+        ),
+        (
+
+            "cmake . && make",
+            'cmake . && make -j"$(nproc)" uv_a && '
+            "gcc -Isrc -Iinclude -c src/unix/log_unix.c src/unix/trace_unix.c && "
+            "ar rcs libuv.a log_unix.o trace_unix.o",
+
+        ),
+        ("realpath libuv_a.a", "realpath libuv.a"),
+        (
+
+            "g++ ${DEFINES} ${CXXFLAGS} ${INCLUDES}",
+            "g++ ${DEFINES} ${CXXFLAGS} -Isrc/common -Isrc/host "
+            f"-I{shlex.quote(str(generated.resolve()))} ${{INCLUDES}}",
+
+        ),
+
+    )
+
+    for original, replacement in replacements:
+
+        content = replace_build_step(content, original, replacement)
+
+    script.write_text(content, encoding="utf-8", newline="\n")
+    script.chmod(0o755)
+    run(["bash", str(script), str(SOURCE_ROOT)], cwd=build_root)
+    built = build_root / "hdc"
+
+    if not built.is_file():
+
+        raise HdcBuildError("official Linux build did not produce hdc")
+
+    destination = OUTPUT_ROOT / "linux" / "hdc"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, destination)
+    destination.chmod(0o755)
+    run([str(destination), "-v"])
+
+    return destination
+
+
 def create_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+
+        "action",
+        nargs="?",
+        choices=("prepare", "build", "all"),
+        default="all",
+
+    )
     parser.add_argument(
 
         "--force-fetch",
@@ -165,7 +307,22 @@ def main(arguments: list[str] | None = None) -> int:
 
     try:
 
-        prepare_sources(parsed.force_fetch)
+        if parsed.action in ("prepare", "all"):
+
+            prepare_sources(parsed.force_fetch)
+
+        if parsed.action in ("build", "all"):
+
+            if not (SOURCE_ROOT / "developtools" / "hdc" / ".git").is_dir():
+
+                prepare_sources(parsed.force_fetch)
+
+            if not sys.platform.startswith("linux"):
+
+                raise HdcBuildError("the Linux HDC build must run on a Linux host")
+
+            artifact = build_linux()
+            print(f"[OK] HDC artifact: {artifact}")
 
     except (HdcBuildError, OSError, subprocess.CalledProcessError) as error:
 
