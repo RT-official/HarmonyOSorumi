@@ -8,8 +8,8 @@ from pathlib import Path
 from harmony.config import DeviceConfigError, load_device_images
 from harmony.host import UnsupportedHostError, default_machine_options
 from harmony.paths import ProjectPaths
-from harmony.qemu import HDC_HOST_PORT
-from harmony.runtime import RuntimePreparationError, start_qemu
+from harmony.qemu import HDC_HOST, HDC_HOST_PORT
+from harmony.runtime import RuntimePreparationError, load_active_runtime_state, start_qemu
 from harmony.state import RuntimeStateError
 
 
@@ -47,6 +47,33 @@ def command_start(arguments: argparse.Namespace) -> int:
 
     print(f"[OK] HarmonyOS started with QEMU PID {state.pid}")
     print(f"State: {paths.state_file}")
+
+    return 0
+
+
+def command_status(arguments: argparse.Namespace) -> int:
+
+    paths = ProjectPaths.discover()
+
+    try:
+
+        state = load_active_runtime_state(paths)
+
+    except RuntimeStateError as error:
+
+        print(error, file=sys.stderr)
+
+        return 1
+
+    if state is None:
+
+        print("HarmonyOS is stopped")
+
+        return 0
+
+    print(f"[OK] HarmonyOS is running with QEMU PID {state.pid}")
+    print(f"Configuration: {state.config_path}")
+    print(f"HDC: {HDC_HOST}:{state.hdc_port}")
 
     return 0
 
@@ -104,6 +131,14 @@ def create_parser() -> argparse.ArgumentParser:
 
     )
     start.set_defaults(handler=command_start)
+
+    status = commands.add_parser(
+
+        "status",
+        help="show the managed HarmonyOS guest status",
+
+    )
+    status.set_defaults(handler=command_status)
 
     validate = commands.add_parser(
 
