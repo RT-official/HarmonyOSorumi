@@ -316,6 +316,24 @@ def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, opt
     return state
 
 
+def stop_qemu(paths: ProjectPaths) -> RuntimeState | None:
+    """Encerra somente o processo cuja identidade corresponde ao estado salvo."""
+
+    state = load_active_runtime_state(paths)
+
+    if state is None:
+
+        return None
+
+    if not terminate_process(state.pid):
+
+        raise RuntimePreparationError(f"[X] unable to terminate QEMU process {state.pid}")
+
+    paths.state_file.unlink(missing_ok=True)
+
+    return state
+
+
 def prepare_runtime(paths: ProjectPaths) -> None:
     """
     Cria somente os diretórios destinados aos arquivos locais da execução.
