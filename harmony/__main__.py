@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from harmony.config import DeviceConfigError, load_device_images
-from harmony.hdc import HdcCommandError, command_output, open_hdc_shell
+from harmony.hdc import HdcCommandError, command_output, open_hdc_shell, send_hdc_file
 from harmony.host import UnsupportedHostError, default_machine_options
 from harmony.paths import ProjectPaths
 from harmony.qemu import HDC_HOST, HDC_HOST_PORT
@@ -142,6 +142,49 @@ def command_shell(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def command_send(arguments: argparse.Namespace) -> int:
+
+    paths = ProjectPaths.discover()
+    source = arguments.source.expanduser().resolve()
+
+    try:
+
+        if not source.is_file():
+
+            raise RuntimePreparationError(f"[X] HDC source file was not found: {source}")
+
+        state = load_active_runtime_state(paths)
+
+        if state is None:
+
+            raise RuntimePreparationError("[X] HarmonyOS is not running")
+
+        binary = require_hdc_binary(paths)
+        result = send_hdc_file(
+
+            binary,
+            state.hdc_port,
+            source,
+            arguments.destination,
+            arguments.timeout,
+
+        )
+
+    except (HdcCommandError, RuntimePreparationError, RuntimeStateError) as error:
+
+        print(error, file=sys.stderr)
+
+        return 1
+
+    output = command_output(result)
+
+    if output:
+
+        print(output)
+
+    return 0
+
+
 def command_validate(arguments: argparse.Namespace) -> int:
 
     try:
@@ -218,6 +261,35 @@ def create_parser() -> argparse.ArgumentParser:
 
     )
     shell.set_defaults(handler=command_shell)
+
+    send = commands.add_parser(
+
+        "send",
+        help="send a host file to the HarmonyOS guest",
+
+    )
+    send.add_argument(
+
+        "source",
+        type=Path,
+        help="path to the host file",
+
+    )
+    send.add_argument(
+
+        "destination",
+        help="destination path inside the guest",
+
+    )
+    send.add_argument(
+
+        "--timeout",
+        type=float,
+        default=180,
+        help="maximum transfer time in seconds",
+
+    )
+    send.set_defaults(handler=command_send)
 
     stop = commands.add_parser(
 
