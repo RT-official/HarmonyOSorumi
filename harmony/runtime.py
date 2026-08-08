@@ -18,6 +18,7 @@ class RuntimePreparationError(RuntimeError):
     """Indica que os arquivos locais ainda não permitem iniciar o guest."""
 
 QEMU_STARTUP_CHECK_SECONDS = 1.0
+QEMU_STOP_TIMEOUT_SECONDS = 5.0
 
 def windows_process_is_running(pid: int) -> bool:
     """Consulta o estado do processo sem solicitar permissão para encerrá-lo."""
@@ -124,6 +125,21 @@ def terminate_process(pid: int) -> bool:
         return False
 
     return True
+
+
+def wait_for_process_exit(pid: int, timeout: float = QEMU_STOP_TIMEOUT_SECONDS) -> bool:
+
+    deadline = time.monotonic() + timeout
+
+    while time.monotonic() < deadline:
+
+        if not process_is_running(pid):
+
+            return True
+
+        time.sleep(min(0.1, deadline - time.monotonic()))
+
+    return not process_is_running(pid)
 
 
 def windows_process_path(pid: int) -> Path | None:
@@ -328,6 +344,10 @@ def stop_qemu(paths: ProjectPaths) -> RuntimeState | None:
     if not terminate_process(state.pid):
 
         raise RuntimePreparationError(f"[X] unable to terminate QEMU process {state.pid}")
+
+    if not wait_for_process_exit(state.pid):
+
+        raise RuntimePreparationError(f"[X] QEMU process {state.pid} did not exit within {QEMU_STOP_TIMEOUT_SECONDS:g} seconds")
 
     paths.state_file.unlink(missing_ok=True)
 
