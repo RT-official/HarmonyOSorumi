@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import shlex
 import shutil
 import subprocess
@@ -279,6 +280,152 @@ def build_linux() -> Path:
     return destination
 
 
+def find_msys_bash() -> Path | None:
+
+    configured_root = os.environ.get("MSYS2_ROOT")
+    candidates = [
+
+        Path(configured_root) / "usr" / "bin" / "bash.exe"
+        if configured_root
+        else None,
+        Path("C:/msys64/usr/bin/bash.exe"),
+        Path("C:/tools/msys64/usr/bin/bash.exe"),
+
+    ]
+
+    return next((path for path in candidates if path is not None and path.is_file()), None)
+
+
+def install_windows_environment() -> Path:
+
+    bash = find_msys_bash()
+
+    if bash is not None:
+
+        return bash
+
+    require_program("winget")
+    run(
+
+        [
+
+            "winget",
+            "install",
+            "--id",
+            "MSYS2.MSYS2",
+            "-e",
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+
+        ]
+
+    )
+    bash = find_msys_bash()
+
+    if bash is None:
+
+        raise HdcBuildError("MSYS2 installation completed but bash.exe was not found")
+
+    return bash
+
+
+def msys_path(bash: Path, path: Path) -> str:
+
+    return output(
+
+        [
+
+            str(bash),
+            "-lc",
+            f"cygpath -u {shlex.quote(str(path.resolve()))}",
+
+        ]
+
+    )
+
+
+def build_windows(install_system: bool) -> Path:
+    """Compila o cliente oficial usando o toolchain MinGW64 do MSYS2."""
+
+    bash = install_windows_environment() if install_system else find_msys_bash()
+
+    if bash is None:
+
+        raise HdcBuildError("MSYS2 is required: use --install-system or set MSYS2_ROOT")
+
+    packages = (
+
+        "mingw-w64-x86_64-toolchain mingw-w64-x86_64-libusb "
+        "mingw-w64-x86_64-libuv mingw-w64-x86_64-openssl "
+        "mingw-w64-x86_64-lz4 make"
+
+    )
+    run([str(bash), "-lc", f"pacman -S --needed --noconfirm {packages}"])
+    hdc = msys_path(bash, SOURCE_ROOT / "developtools" / "hdc")
+    generated = msys_path(bash, generate_protocol_hash().parent)
+    securec = msys_path(bash, SOURCE_ROOT / "third_party" / "bounds_checking_function")
+    build_root = WORK_ROOT / "windows"
+    build_root.mkdir(parents=True, exist_ok=True)
+    build_directory = msys_path(bash, build_root)
+    flags = (
+
+        "-DHDC_HOST -DHARMONY_PROJECT -DHOST_MINGW -DHDC_SUPPORT_UART "
+        "-DUSE_CONFIG_UV_THREADS -DSIZE_THREAD_POOL=128 "
+        "-DOPENSSL_SUPPRESS_DEPRECATED -DWIN32_LEAN_AND_MEAN"
+
+    )
+    command = f"""
+set -e
+export PATH=/mingw64/bin:$PATH
+cd {shlex.quote(build_directory)}
+rm -f ./*.o hdc.exe
+gcc -O2 -I{securec}/include -c {securec}/src/*.c
+g++ -std=c++17 -O2 {flags} \
+  -I{hdc}/src -I{hdc}/src/common -I{hdc}/src/host -I{generated} -I{securec}/include \
+  -I/mingw64/include -I/mingw64/include/libusb-1.0 \
+  $(find {hdc}/src/common {hdc}/src/host \\( -name '*.cpp' -o -name '*.c' \\)) ./*.o \
+  -o hdc.exe -lusb-1.0 -luv -llz4 -lcrypto -lsetupapi -lws2_32 -liphlpapi \
+  -luserenv -lpsapi -ldbghelp -lshlwapi -lpthread
+./hdc.exe -v
+"""
+    run([str(bash), "-lc", command])
+    built = build_root / "hdc.exe"
+
+    if not built.is_file():
+
+        raise HdcBuildError("official Windows build did not produce hdc.exe")
+
+    destination = OUTPUT_ROOT / "windows" / "hdc.exe"
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, destination)
+    mingw_bin = bash.parents[2] / "mingw64" / "bin"
+
+    for name in ("libusb-1.0.dll", "libuv.dll", "libcrypto-3-x64.dll", "liblz4.dll"):
+
+        source = mingw_bin / name
+
+        if source.is_file():
+
+            shutil.copy2(source, destination.parent / name)
+
+    return destination
+
+
+def host_platform(requested: str) -> str:
+
+    if requested != "auto":
+
+        return requested
+
+    system = platform.system().lower()
+
+    if system in ("linux", "windows"):
+
+        return system
+
+    raise HdcBuildError(f"unsupported host platform: {platform.system()}")
+
+
 def create_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -297,6 +444,21 @@ def create_parser() -> argparse.ArgumentParser:
         help="fetch tags again before selecting the pinned release",
 
     )
+    parser.add_argument(
+
+        "--platform",
+        choices=("auto", "linux", "windows"),
+        default="auto",
+        help="host platform used to build the native client",
+
+    )
+    parser.add_argument(
+
+        "--install-system",
+        action="store_true",
+        help="install MSYS2 automatically when building on Windows",
+
+    )
 
     return parser
 
@@ -306,6 +468,8 @@ def main(arguments: list[str] | None = None) -> int:
     parsed = create_parser().parse_args(arguments)
 
     try:
+
+        selected_platform = host_platform(parsed.platform)
 
         if parsed.action in ("prepare", "all"):
 
@@ -317,16 +481,18 @@ def main(arguments: list[str] | None = None) -> int:
 
                 prepare_sources(parsed.force_fetch)
 
-            if not sys.platform.startswith("linux"):
+            artifact = (
 
-                raise HdcBuildError("the Linux HDC build must run on a Linux host")
+                build_linux()
+                if selected_platform == "linux"
+                else build_windows(parsed.install_system)
 
-            artifact = build_linux()
+            )
             print(f"[OK] HDC artifact: {artifact}")
 
     except (HdcBuildError, OSError, subprocess.CalledProcessError) as error:
 
-        print(f"[X] HDC source preparation failed: {error}", file=sys.stderr)
+        print(f"[X] HDC build failed: {error}", file=sys.stderr)
 
         return 1
 
