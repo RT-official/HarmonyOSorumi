@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from harmony.qemu import HDC_HOST
+
+
+class HdcCommandError(RuntimeError):
+    """Indica que o cliente oficial não concluiu a operação solicitada."""
+
+
+def hdc_target(port: int) -> str:
+
+    return f"{HDC_HOST}:{port}"
+
+
+def command_output(result: subprocess.CompletedProcess[str]) -> str:
+
+    return "\n".join(
+
+        text.strip()
+        for text in (result.stdout, result.stderr)
+        if text and text.strip()
+
+    )
+
+
+def command_succeeded(result: subprocess.CompletedProcess[str]) -> bool:
+
+    output = command_output(result).casefold()
+
+    return result.returncode == 0 and "[fail]" not in output and "error:" not in output
+
+
+def run_hdc(binary: Path, arguments: list[str], timeout: float | None = 20,) -> subprocess.CompletedProcess[str]:
+
+    try:
+
+        return subprocess.run(
+
+            [str(binary), *arguments],
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+
+        )
+
+    except (OSError, subprocess.TimeoutExpired) as error:
+
+        raise HdcCommandError(f"[X] unable to execute HDC: {error}") from error
+
+
+def connect_hdc(binary: Path, port: int) -> None:
+
+    target = hdc_target(port)
+    result = run_hdc(binary, ["tconn", target])
+
+    if not command_succeeded(result):
+
+        details = command_output(result) or f"exit code {result.returncode}"
+
+        raise HdcCommandError(f"[X] unable to connect HDC to {target}: {details}")
