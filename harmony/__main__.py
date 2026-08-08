@@ -9,7 +9,14 @@ from harmony.config import DeviceConfigError, load_device_images
 from harmony.host import UnsupportedHostError, default_machine_options
 from harmony.paths import ProjectPaths
 from harmony.qemu import HDC_HOST, HDC_HOST_PORT
-from harmony.runtime import RuntimePreparationError, load_active_runtime_state, start_qemu
+from harmony.runtime import (
+
+    RuntimePreparationError,
+    load_active_runtime_state,
+    start_qemu,
+    stop_qemu,
+
+)
 from harmony.state import RuntimeStateError
 
 
@@ -78,6 +85,31 @@ def command_status(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def command_stop(arguments: argparse.Namespace) -> int:
+
+    paths = ProjectPaths.discover()
+
+    try:
+
+        state = stop_qemu(paths)
+
+    except (RuntimePreparationError, RuntimeStateError) as error:
+
+        print(error, file=sys.stderr)
+
+        return 1
+
+    if state is None:
+
+        print("HarmonyOS is already stopped")
+
+        return 0
+
+    print(f"[OK] Termination requested for QEMU PID {state.pid}")
+
+    return 0
+
+
 def command_validate(arguments: argparse.Namespace) -> int:
 
     try:
@@ -139,6 +171,14 @@ def create_parser() -> argparse.ArgumentParser:
 
     )
     status.set_defaults(handler=command_status)
+
+    stop = commands.add_parser(
+
+        "stop",
+        help="stop the managed HarmonyOS guest",
+
+    )
+    stop.set_defaults(handler=command_stop)
 
     validate = commands.add_parser(
 
