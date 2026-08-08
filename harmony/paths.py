@@ -67,3 +67,11 @@ class ProjectPaths:
         executable = "qemu-system-x86_64.exe" if os.name == "nt" else "qemu-system-x86_64"
 
         return self.qemu_build / executable
+
+    @property
+    def hdc_binary(self) -> Path:
+
+        platform_name = "windows" if os.name == "nt" else "linux"
+        executable = "hdc.exe" if os.name == "nt" else "hdc"
+
+        return self.root / "hdc" / "bin" / platform_name / executable
