@@ -33,7 +33,7 @@ def command_succeeded(result: subprocess.CompletedProcess[str]) -> bool:
     return result.returncode == 0 and "[fail]" not in output and "error:" not in output
 
 
-def run_hdc(binary: Path, arguments: list[str], timeout: float | None = 20,) -> subprocess.CompletedProcess[str]:
+def run_hdc(binary: Path, arguments: list[str], timeout: float | None = 20, capture_output: bool = True,) -> subprocess.CompletedProcess[str]:
 
     try:
 
@@ -43,7 +43,7 @@ def run_hdc(binary: Path, arguments: list[str], timeout: float | None = 20,) -> 
             text=True,
             encoding="utf-8",
             errors="replace",
-            capture_output=True,
+            capture_output=capture_output,
             timeout=timeout,
             check=False,
 
@@ -64,3 +64,26 @@ def connect_hdc(binary: Path, port: int) -> None:
         details = command_output(result) or f"exit code {result.returncode}"
 
         raise HdcCommandError(f"[X] unable to connect HDC to {target}: {details}")
+
+
+def open_hdc_shell(binary: Path, port: int, command: list[str],) -> subprocess.CompletedProcess[str]:
+    """Abre um terminal interativo ou executa argumentos diretamente no guest."""
+
+    connect_hdc(binary, port)
+    interactive = not command
+    result = run_hdc(
+
+        binary,
+        ["-t", hdc_target(port), "shell", *command],
+        timeout=None if interactive else 20,
+        capture_output=not interactive,
+
+    )
+
+    if not command_succeeded(result):
+
+        details = command_output(result) or f"exit code {result.returncode}"
+
+        raise HdcCommandError(f"[X] HDC shell failed: {details}")
+
+    return result
