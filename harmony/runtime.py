@@ -306,6 +306,10 @@ def build_qemu_environment() -> dict[str, str]:
 
         return windows_qemu_environment(environment)
 
+    # O preview SDL do overlay executa o gesto de desbloqueio no Linux quando
+    # esta variável está presente. No Windows, o gesto usa a janela nativa.
+    environment["TELEPORT_AUTO_UNLOCK"] = "1"
+
     return environment
 
 
