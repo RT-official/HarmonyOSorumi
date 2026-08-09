@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import time
 from pathlib import Path
 
 from harmony.qemu import HDC_HOST
@@ -54,16 +55,56 @@ def run_hdc(binary: Path, arguments: list[str], timeout: float | None = 20, capt
         raise HdcCommandError(f"[X] unable to execute HDC: {error}") from error
 
 
-def connect_hdc(binary: Path, port: int) -> None:
+def connect_hdc(binary: Path, port: int, timeout: float = 20,) -> None:
 
     target = hdc_target(port)
-    result = run_hdc(binary, ["tconn", target])
+    result = run_hdc(binary, ["tconn", target], timeout=timeout)
 
     if not command_succeeded(result):
 
         details = command_output(result) or f"exit code {result.returncode}"
 
         raise HdcCommandError(f"[X] unable to connect HDC to {target}: {details}")
+
+
+def wait_for_hdc(binary: Path, port: int, timeout: float, interval: float = 1,) -> None:
+    """Aguarda o serviço HDC do guest aceitar uma conexão dentro do limite."""
+
+    if timeout <= 0:
+
+        raise HdcCommandError(f"[X] invalid HDC wait timeout: {timeout}")
+
+    if interval <= 0:
+
+        raise HdcCommandError(f"[X] invalid HDC retry interval: {interval}")
+
+    target = hdc_target(port)
+    deadline = time.monotonic() + timeout
+    last_error: HdcCommandError | None = None
+
+    while True:
+
+        remaining = deadline - time.monotonic()
+
+        if remaining <= 0:
+
+            break
+
+        try:
+
+            connect_hdc(binary, port, timeout=min(5, remaining))
+
+            return
+
+        except HdcCommandError as error:
+
+            last_error = error
+
+        time.sleep(min(interval, max(0, deadline - time.monotonic())))
+
+    details = f": {last_error}" if last_error is not None else ""
+
+    raise HdcCommandError(f"[X] HDC target {target} did not become ready in {timeout:g} seconds{details}")
 
 
 def open_hdc_shell(binary: Path, port: int, command: list[str],) -> subprocess.CompletedProcess[str]:
