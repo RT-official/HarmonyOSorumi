@@ -7,6 +7,11 @@ from pathlib import Path
 from harmony.qemu import HDC_HOST
 
 
+# O power-shell recebe o timeout em milissegundos com sinal de 32 bits. Este
+# valor mantém a tela ativa durante a sessão sem depender de ajustes no host.
+DISPLAY_TIMEOUT_MILLISECONDS = 2_147_483_647
+
+
 class HdcCommandError(RuntimeError):
     """Indica que o cliente oficial não concluiu a operação solicitada."""
 
@@ -180,3 +185,31 @@ def receive_hdc_file(binary: Path, port: int, source: str, destination: Path, ti
     """Recebe um arquivo do HarmonyOS no host."""
 
     return _transfer_hdc_file(binary, port, "recv", source, str(destination), timeout)
+
+
+def keep_harmony_display_awake(binary: Path, port: int, timeout: float = 15,) -> subprocess.CompletedProcess[str]:
+    """Desativa o repouso da tela nesta sessão e solicita o wakeup do guest."""
+
+    connect_hdc(binary, port)
+    result = run_hdc(
+
+        binary,
+        [
+
+            "-t",
+            hdc_target(port),
+            "shell",
+            f"power-shell timeout -o {DISPLAY_TIMEOUT_MILLISECONDS}; power-shell wakeup",
+
+        ],
+        timeout=timeout,
+
+    )
+
+    if not command_succeeded(result):
+
+        details = command_output(result) or f"exit code {result.returncode}"
+
+        raise HdcCommandError(f"[X] unable to keep the HarmonyOS display awake: {details}")
+
+    return result
