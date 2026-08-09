@@ -32,6 +32,24 @@ class ProjectPaths:
         return self.root / "runtime"
 
     @property
+    def shared_runtime(self) -> Path:
+        """Agrupa artefatos derivados que podem ser reutilizados pelos hosts."""
+
+        return self.runtime / "shared"
+
+    @property
+    def arkweb_module_image(self) -> Path:
+        """Mantém a imagem ext4 oficial recebida do guest pelo HDC."""
+
+        return self.shared_runtime / "arkweb-module.img"
+
+    @property
+    def arkweb_hap(self) -> Path:
+        """Mantém o ArkWebCore extraído localmente da imagem de módulo."""
+
+        return self.shared_runtime / "ArkWebCore.hap"
+
+    @property
     def logs(self) -> Path:
 
         return self.root / "logs"
