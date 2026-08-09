@@ -94,7 +94,26 @@ def wait_for_hdc(binary: Path, port: int, timeout: float, interval: float = 1,) 
 
             connect_hdc(binary, port, timeout=min(5, remaining))
 
-            return
+            remaining = deadline - time.monotonic()
+
+            if remaining <= 0:
+
+                break
+
+            probe = run_hdc(
+
+                binary,
+                ["-t", target, "shell", "echo HARMONY_READY"],
+                timeout=min(5, remaining),
+
+            )
+
+            if command_succeeded(probe) and "HARMONY_READY" in command_output(probe):
+
+                return
+
+            details = command_output(probe) or f"exit code {probe.returncode}"
+            last_error = HdcCommandError(f"[X] HDC readiness probe failed: {details}")
 
         except HdcCommandError as error:
 
