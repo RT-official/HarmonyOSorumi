@@ -2,11 +2,16 @@ from __future__ import annotations
 
 import ctypes
 import os
+import time
 from ctypes import wintypes
 from dataclasses import dataclass
 
 
 QEMU_WINDOW_TITLE = "HarmonyOS Next - Keowu.re@Huawei"
+WM_MOUSEMOVE = 0x0200
+WM_LBUTTONDOWN = 0x0201
+WM_LBUTTONUP = 0x0202
+MK_LBUTTON = 0x0001
 
 
 class WindowsInteractionError(RuntimeError):
@@ -148,3 +153,45 @@ def window_client_size(window: NativeWindow,) -> tuple[int, int]:
         raise WindowsInteractionError("[X] QEMU window has no usable client area")
 
     return width, height
+
+
+def post_mouse_message(window: NativeWindow, message: int, x: int, y: int, buttons: int = 0,) -> None:
+    """Publica um evento em coordenadas da área cliente sem mover o cursor."""
+
+    if os.name != "nt":
+
+        raise WindowsInteractionError("[X] native QEMU input is available only on Windows")
+
+    user32 = ctypes.windll.user32
+    user32.PostMessageW.argtypes = (
+
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+
+    )
+    user32.PostMessageW.restype = wintypes.BOOL
+    position = ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+
+    if not user32.PostMessageW(window.handle, message, buttons, position):
+
+        raise ctypes.WinError()
+
+
+def swipe_window(window: NativeWindow, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 700, steps: int = 20,) -> None:
+    """Envia à janela do QEMU um arraste gradual em coordenadas do cliente."""
+
+    steps = max(2, steps)
+    interval = max(0, duration_ms) / 1000 / steps
+    post_mouse_message(window, WM_LBUTTONDOWN, x1, y1, MK_LBUTTON)
+
+    for index in range(1, steps):
+
+        x = x1 + (x2 - x1) * index // steps
+        y = y1 + (y2 - y1) * index // steps
+        time.sleep(interval)
+        post_mouse_message(window, WM_MOUSEMOVE, x, y, MK_LBUTTON)
+
+    time.sleep(interval)
+    post_mouse_message(window, WM_LBUTTONUP, x2, y2)
