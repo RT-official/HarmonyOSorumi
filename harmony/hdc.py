@@ -5,11 +5,21 @@ import time
 from pathlib import Path
 
 from harmony.qemu import HDC_HOST
+from harmony.sceneboard import SceneBoardState, parse_window_manager_state
 
 
 # O power-shell recebe o timeout em milissegundos com sinal de 32 bits. Este
 # valor mantém a tela ativa durante a sessão sem depender de ajustes no host.
 DISPLAY_TIMEOUT_MILLISECONDS = 2_147_483_647
+
+# Esta consulta reproduz o hidumper usado durante a pesquisa e reduz sua saída
+# aos identificadores, foco e ordem Z consumidos pelo parser do SceneBoard.
+SCENEBOARD_STATE_COMMAND = (
+
+    "hidumper -s WindowManagerService -a '-a' | "
+    "grep -E 'SCBDesktop|SCBScreenLock|Focus window'"
+
+)
 
 
 class HdcCommandError(RuntimeError):
@@ -213,3 +223,24 @@ def keep_harmony_display_awake(binary: Path, port: int, timeout: float = 15,) ->
         raise HdcCommandError(f"[X] unable to keep the HarmonyOS display awake: {details}")
 
     return result
+
+
+def read_sceneboard_state(binary: Path, port: int, timeout: float = 15,) -> SceneBoardState:
+    """Consulta no guest o foco e a visibilidade da lock screen do SceneBoard."""
+
+    connect_hdc(binary, port)
+    result = run_hdc(
+
+        binary,
+        ["-t", hdc_target(port), "shell", SCENEBOARD_STATE_COMMAND],
+        timeout=timeout,
+
+    )
+
+    if not command_succeeded(result):
+
+        details = command_output(result) or f"exit code {result.returncode}"
+
+        raise HdcCommandError(f"[X] unable to read the HarmonyOS SceneBoard state: {details}")
+
+    return parse_window_manager_state(command_output(result))
