@@ -10,6 +10,7 @@ from harmony.hdc import (
 
     HdcCommandError,
     command_output,
+    keep_harmony_display_awake,
     open_hdc_shell,
     receive_hdc_file,
     send_hdc_file,
@@ -173,6 +174,39 @@ def command_wait(arguments: argparse.Namespace) -> int:
         return 1
 
     print(f"[OK] HDC target {HDC_HOST}:{state.hdc_port} is ready")
+
+    return 0
+
+
+def command_wake(arguments: argparse.Namespace) -> int:
+
+    paths = ProjectPaths.discover()
+
+    try:
+
+        state = load_active_runtime_state(paths)
+
+        if state is None:
+
+            raise RuntimePreparationError("[X] HarmonyOS is not running")
+
+        binary = require_hdc_binary(paths)
+        wait_for_hdc(binary, state.hdc_port, arguments.timeout)
+        result = keep_harmony_display_awake(binary, state.hdc_port)
+
+    except (HdcCommandError, RuntimePreparationError, RuntimeStateError) as error:
+
+        print(error, file=sys.stderr)
+
+        return 1
+
+    output = command_output(result)
+
+    if output:
+
+        print(output)
+
+    print("[OK] HarmonyOS display is awake")
 
     return 0
 
@@ -345,6 +379,22 @@ def create_parser() -> argparse.ArgumentParser:
 
     )
     wait.set_defaults(handler=command_wait)
+
+    wake = commands.add_parser(
+
+        "wake",
+        help="wake the HarmonyOS display and keep it active",
+
+    )
+    wake.add_argument(
+
+        "--timeout",
+        type=float,
+        default=30,
+        help="maximum HDC readiness time in seconds",
+
+    )
+    wake.set_defaults(handler=command_wake)
 
     shell = commands.add_parser(
 
