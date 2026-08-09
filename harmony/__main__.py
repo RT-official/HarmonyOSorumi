@@ -29,6 +29,7 @@ from harmony.runtime import (
     stop_qemu,
 
 )
+from harmony.session import SessionPreparationError, ensure_desktop_unlocked
 from harmony.state import RuntimeStateError
 
 
@@ -193,8 +194,16 @@ def command_wake(arguments: argparse.Namespace) -> int:
         binary = require_hdc_binary(paths)
         wait_for_hdc(binary, state.hdc_port, arguments.timeout)
         result = keep_harmony_display_awake(binary, state.hdc_port)
+        ensure_desktop_unlocked(
 
-    except (HdcCommandError, RuntimePreparationError, RuntimeStateError) as error:
+            binary,
+            state.hdc_port,
+            state.pid,
+            arguments.unlock_timeout,
+
+        )
+
+    except (HdcCommandError, RuntimePreparationError, RuntimeStateError, SessionPreparationError) as error:
 
         print(error, file=sys.stderr)
 
@@ -206,7 +215,7 @@ def command_wake(arguments: argparse.Namespace) -> int:
 
         print(output)
 
-    print("[OK] HarmonyOS display is awake")
+    print("[OK] HarmonyOS graphical session is ready")
 
     return 0
 
@@ -392,6 +401,14 @@ def create_parser() -> argparse.ArgumentParser:
         type=float,
         default=30,
         help="maximum HDC readiness time in seconds",
+
+    )
+    wake.add_argument(
+
+        "--unlock-timeout",
+        type=float,
+        default=45,
+        help="maximum SceneBoard unlock time in seconds",
 
     )
     wake.set_defaults(handler=command_wake)
