@@ -13,6 +13,7 @@ from harmony.hdc import (
     open_hdc_shell,
     receive_hdc_file,
     send_hdc_file,
+    wait_for_hdc,
 
 )
 from harmony.host import UnsupportedHostError, default_machine_options
@@ -146,6 +147,32 @@ def command_shell(arguments: argparse.Namespace) -> int:
     if arguments.guest_command and output:
 
         print(output)
+
+    return 0
+
+
+def command_wait(arguments: argparse.Namespace) -> int:
+
+    paths = ProjectPaths.discover()
+
+    try:
+
+        state = load_active_runtime_state(paths)
+
+        if state is None:
+
+            raise RuntimePreparationError("[X] HarmonyOS is not running")
+
+        binary = require_hdc_binary(paths)
+        wait_for_hdc(binary, state.hdc_port, arguments.timeout)
+
+    except (HdcCommandError, RuntimePreparationError, RuntimeStateError) as error:
+
+        print(error, file=sys.stderr)
+
+        return 1
+
+    print(f"[OK] HDC target {HDC_HOST}:{state.hdc_port} is ready")
 
     return 0
 
@@ -302,6 +329,22 @@ def create_parser() -> argparse.ArgumentParser:
 
     )
     status.set_defaults(handler=command_status)
+
+    wait = commands.add_parser(
+
+        "wait",
+        help="wait for the HarmonyOS HDC target",
+
+    )
+    wait.add_argument(
+
+        "--timeout",
+        type=float,
+        default=180,
+        help="maximum HDC readiness time in seconds",
+
+    )
+    wait.set_defaults(handler=command_wait)
 
     shell = commands.add_parser(
 
