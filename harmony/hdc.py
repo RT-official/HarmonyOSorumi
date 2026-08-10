@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 import time
 from pathlib import Path
+from re import fullmatch
 
 from harmony.qemu import HDC_HOST
 from harmony.sceneboard import SceneBoardState, parse_window_manager_state
@@ -29,6 +30,7 @@ ARKWEB_ENGINE_PATH = (
 )
 ARKWEB_READY_MARKER = "ARKWEB_READY"
 ARKWEB_MISSING_MARKER = "ARKWEB_MISSING"
+ABILITY_IDENTIFIER_PATTERN = r"[A-Za-z0-9_.]+"
 
 
 class HdcCommandError(RuntimeError):
@@ -223,6 +225,41 @@ def install_hdc_package(binary: Path, port: int, package: Path, timeout: float =
         details = command_output(result) or f"exit code {result.returncode}"
 
         raise HdcCommandError(f"[X] HDC package installation failed: {details}")
+
+    return result
+
+
+def start_harmony_ability(binary: Path, port: int, bundle: str, module: str, ability: str, timeout: float = 30,) -> subprocess.CompletedProcess[str]:
+    """Solicita ao Ability Manager a inicialização de uma ability identificada."""
+
+    identifiers = {
+
+        "bundle": bundle,
+        "module": module,
+        "ability": ability,
+
+    }
+    invalid = [name for name, value in identifiers.items() if fullmatch(ABILITY_IDENTIFIER_PATTERN, value) is None]
+
+    if invalid:
+
+        raise HdcCommandError(f"[X] invalid HarmonyOS ability identifiers: {', '.join(invalid)}")
+
+    command = f"aa start -a {ability} -b {bundle} -m {module}"
+    connect_hdc(binary, port)
+    result = run_hdc(
+
+        binary,
+        ["-t", hdc_target(port), "shell", command],
+        timeout=timeout,
+
+    )
+
+    if not command_succeeded(result):
+
+        details = command_output(result) or f"exit code {result.returncode}"
+
+        raise HdcCommandError(f"[X] HarmonyOS ability startup failed: {details}")
 
     return result
 
