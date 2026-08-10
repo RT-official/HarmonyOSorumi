@@ -15,6 +15,7 @@ class RuntimeState:
     pid: int
     config_path: Path
     hdc_port: int
+    bootstrap_pid: int | None = None
 
 
 class RuntimeStateError(ValueError):
@@ -51,6 +52,7 @@ def load_runtime_state(path: Path) -> RuntimeState | None:
     pid = content.get("pid")
     config = content.get("config")
     hdc_port = content.get("hdc_port")
+    bootstrap_pid = content.get("bootstrap_pid")
 
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
 
@@ -68,11 +70,22 @@ def load_runtime_state(path: Path) -> RuntimeState | None:
 
         raise RuntimeStateError(f"[X] invalid HDC port in runtime state: {hdc_port}")
 
+    if bootstrap_pid is not None and (
+
+        not isinstance(bootstrap_pid, int)
+        or isinstance(bootstrap_pid, bool)
+        or bootstrap_pid <= 0
+
+    ):
+
+        raise RuntimeStateError(f"[X] invalid bootstrap process identifier: {bootstrap_pid}")
+
     return RuntimeState(
 
         pid=pid,
         config_path=Path(config),
         hdc_port=hdc_port,
+        bootstrap_pid=bootstrap_pid,
 
     )
 
@@ -92,6 +105,7 @@ def save_runtime_state(path: Path, state: RuntimeState) -> None:
             "pid": state.pid,
             "config": str(state.config_path),
             "hdc_port": state.hdc_port,
+            "bootstrap_pid": state.bootstrap_pid,
 
         },
         indent=2,
