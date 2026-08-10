@@ -1,9 +1,17 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from harmony.ext4 import Ext4Image, Ext4ImageError
-from harmony.hdc import HdcCommandError, receive_hdc_file
+from harmony.hdc import (
+
+    HdcCommandError,
+    arkweb_core_is_ready,
+    install_hdc_package,
+    receive_hdc_file,
+
+)
 from harmony.paths import ProjectPaths
 
 
@@ -95,3 +103,52 @@ def prepare_arkweb_hap(paths: ProjectPaths, binary: Path, port: int, transfer_ti
         raise ArkWebPreparationError(f"[X] unable to extract ArkWebCore from the module image: {error}") from error
 
     return hap
+
+
+def ensure_arkweb_core(paths: ProjectPaths, binary: Path, port: int, transfer_timeout: float = 300, install_timeout: float = 180, verification_timeout: float = 30,) -> bool:
+    """
+    Instala o ArkWebCore somente quando a biblioteca do engine ainda não existe.
+    O retorno indica se esta chamada realizou uma instalação. Após o HDC
+    concluir o install, a biblioteca é consultada novamente porque o Bundle
+    Manager pode levar alguns segundos para publicar os arquivos do pacote.
+    """
+
+    try:
+
+        if arkweb_core_is_ready(binary, port):
+
+            return False
+
+        if verification_timeout <= 0:
+
+            raise ArkWebPreparationError(f"[X] invalid ArkWebCore verification timeout: {verification_timeout}")
+
+        hap = prepare_arkweb_hap(paths, binary, port, transfer_timeout)
+        install_hdc_package(binary, port, hap, install_timeout)
+
+    except HdcCommandError as error:
+
+        raise ArkWebPreparationError(f"[X] unable to install ArkWebCore: {error}") from error
+
+    deadline = time.monotonic() + verification_timeout
+    last_error: HdcCommandError | None = None
+
+    while time.monotonic() < deadline:
+
+        try:
+
+            if arkweb_core_is_ready(binary, port):
+
+                return True
+
+            last_error = None
+
+        except HdcCommandError as error:
+
+            last_error = error
+
+        time.sleep(min(2, max(0, deadline - time.monotonic())))
+
+    details = f": {last_error}" if last_error is not None else ""
+
+    raise ArkWebPreparationError(f"[X] ArkWebCore was installed but its engine did not become ready{details}")
