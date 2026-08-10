@@ -454,6 +454,28 @@ def stop_qemu(paths: ProjectPaths) -> RuntimeState | None:
 
         return None
 
+    bootstrap_error: RuntimePreparationError | None = None
+
+    if (
+
+        state.bootstrap_pid is not None
+        and process_matches_binary(state.bootstrap_pid, Path(sys.executable))
+
+    ):
+
+        if not terminate_process(state.bootstrap_pid):
+
+            bootstrap_error = RuntimePreparationError(f"[X] unable to terminate bootstrap process {state.bootstrap_pid}")
+
+        elif not wait_for_process_exit(state.bootstrap_pid):
+
+            bootstrap_error = RuntimePreparationError(
+
+                f"[X] bootstrap process {state.bootstrap_pid} did not exit within "
+                f"{QEMU_STOP_TIMEOUT_SECONDS:g} seconds"
+
+            )
+
     if not terminate_process(state.pid):
 
         raise RuntimePreparationError(f"[X] unable to terminate QEMU process {state.pid}")
@@ -463,6 +485,10 @@ def stop_qemu(paths: ProjectPaths) -> RuntimeState | None:
         raise RuntimePreparationError(f"[X] QEMU process {state.pid} did not exit within {QEMU_STOP_TIMEOUT_SECONDS:g} seconds")
 
     paths.state_file.unlink(missing_ok=True)
+
+    if bootstrap_error is not None:
+
+        raise bootstrap_error
 
     return state
 
