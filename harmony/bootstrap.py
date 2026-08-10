@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from harmony.arkweb import ArkWebPreparationError, ensure_arkweb_core
+from harmony.hdc import HdcCommandError, keep_harmony_display_awake, wait_for_hdc
+from harmony.paths import ProjectPaths
+from harmony.sceneboard import SceneBoardState
+from harmony.session import SessionPreparationError, ensure_desktop_unlocked
+from harmony.state import RuntimeState
+
+
+class BootstrapError(RuntimeError):
+    """Esta classe indica que o guest iniciou, mas sua preparação não foi concluída."""
+
+
+@dataclass(frozen=True, slots=True)
+class BootstrapResult:
+    """Esta classe resume os efeitos confirmados durante a preparação do primeiro boot."""
+
+    arkweb_installed: bool
+    scene_board: SceneBoardState
+
+
+def prepare_harmony_guest(paths: ProjectPaths, binary: Path, state: RuntimeState, hdc_timeout: float = 180, transfer_timeout: float = 300, install_timeout: float = 180, arkweb_timeout: float = 30, unlock_timeout: float = 45,) -> BootstrapResult:
+    """
+    Prepara serviços e interface somente depois que o QEMU já foi iniciado.
+    A ordem reproduz o fluxo estabilizado durante a pesquisa: o HDC deve estar
+    funcional antes da preparação do ArkWeb; a tela é acordada somente depois
+    da instalação; por fim, o SceneBoard confirma que o launcher pode receber
+    interação do usuário.
+    """
+
+    try:
+
+        wait_for_hdc(binary, state.hdc_port, hdc_timeout)
+        arkweb_installed = ensure_arkweb_core(
+
+            paths,
+            binary,
+            state.hdc_port,
+            transfer_timeout,
+            install_timeout,
+            arkweb_timeout,
+
+        )
+        keep_harmony_display_awake(binary, state.hdc_port)
+        scene_board = ensure_desktop_unlocked(
+
+            binary,
+            state.hdc_port,
+            state.pid,
+            unlock_timeout,
+
+        )
+
+    except (ArkWebPreparationError, HdcCommandError, SessionPreparationError) as error:
+
+        raise BootstrapError(f"[X] unable to prepare the HarmonyOS guest: {error}") from error
+
+    return BootstrapResult(
+
+        arkweb_installed=arkweb_installed,
+        scene_board=scene_board,
+
+    )
