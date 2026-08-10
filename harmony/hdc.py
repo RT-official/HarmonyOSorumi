@@ -206,6 +206,27 @@ def receive_hdc_file(binary: Path, port: int, source: str, destination: Path, ti
     return _transfer_hdc_file(binary, port, "recv", source, str(destination), timeout)
 
 
+def install_hdc_package(binary: Path, port: int, package: Path, timeout: float = 180,) -> subprocess.CompletedProcess[str]:
+    """Instala ou substitui um pacote HAP usando o cliente oficial do host."""
+
+    connect_hdc(binary, port)
+    result = run_hdc(
+
+        binary,
+        ["-t", hdc_target(port), "install", "-r", str(package)],
+        timeout=timeout,
+
+    )
+
+    if not command_succeeded(result):
+
+        details = command_output(result) or f"exit code {result.returncode}"
+
+        raise HdcCommandError(f"[X] HDC package installation failed: {details}")
+
+    return result
+
+
 def keep_harmony_display_awake(binary: Path, port: int, timeout: float = 15,) -> subprocess.CompletedProcess[str]:
     """Desativa o repouso da tela nesta sessão e solicita o wakeup do guest."""
 
