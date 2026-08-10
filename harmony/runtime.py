@@ -5,7 +5,9 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from harmony.device import DeviceImages, MachineOptions
@@ -311,6 +313,60 @@ def build_qemu_environment() -> dict[str, str]:
     environment["TELEPORT_AUTO_UNLOCK"] = "1"
 
     return environment
+
+
+def start_bootstrap_process(paths: ProjectPaths, state: RuntimeState,) -> RuntimeState:
+    """Inicia a preparação em segundo plano e persiste o PID do helper."""
+
+    prepare_runtime(paths)
+
+    if state.bootstrap_pid is not None and process_is_running(state.bootstrap_pid):
+
+        raise RuntimePreparationError(f"[X] HarmonyOS bootstrap is already running with PID {state.bootstrap_pid}")
+
+    command = [sys.executable, "-u", "-m", "harmony", "prepare"]
+    creation_flags = (
+
+        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "DETACHED_PROCESS", 0)
+
+    )
+
+    try:
+
+        with paths.bootstrap_log.open("wb") as bootstrap_log:
+
+            process = subprocess.Popen(
+
+                command,
+                cwd=paths.root,
+                stdin=subprocess.DEVNULL,
+                stdout=bootstrap_log,
+                stderr=subprocess.STDOUT,
+                creationflags=creation_flags,
+                start_new_session=os.name != "nt",
+                close_fds=True,
+
+            )
+
+    except OSError as error:
+
+        raise RuntimePreparationError(f"[X] unable to start the HarmonyOS bootstrap: {error}") from error
+
+    updated = replace(state, bootstrap_pid=process.pid)
+
+    try:
+
+        save_runtime_state(paths.state_file, updated)
+
+    except OSError as error:
+
+        process.terminate()
+
+        raise RuntimePreparationError(f"[X] unable to save the HarmonyOS bootstrap state: {error}") from error
+
+    return updated
 
 
 def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, options: MachineOptions, hdc_port: int = HDC_HOST_PORT,) -> RuntimeState:

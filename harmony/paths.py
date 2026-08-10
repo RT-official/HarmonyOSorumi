@@ -70,6 +70,11 @@ class ProjectPaths:
         return self.logs / "harmony-qemu-console.log"
 
     @property
+    def bootstrap_log(self) -> Path:
+
+        return self.logs / "harmony-bootstrap.log"
+
+    @property
     def qemu_worktree(self) -> Path:
 
         return self.workspace / "qemu-7.1"
