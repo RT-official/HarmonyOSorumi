@@ -21,6 +21,15 @@ SCENEBOARD_STATE_COMMAND = (
 
 )
 
+ARKWEB_ENGINE_PATH = (
+
+    "/data/app/el1/bundle/public/com.huawei.hmos.arkwebcore/"
+    "libs/x86_64/libarkweb_engine.so"
+
+)
+ARKWEB_READY_MARKER = "ARKWEB_READY"
+ARKWEB_MISSING_MARKER = "ARKWEB_MISSING"
+
 
 class HdcCommandError(RuntimeError):
     """Indica que o cliente oficial não concluiu a operação solicitada."""
@@ -244,3 +253,40 @@ def read_sceneboard_state(binary: Path, port: int, timeout: float = 15,) -> Scen
         raise HdcCommandError(f"[X] unable to read the HarmonyOS SceneBoard state: {details}")
 
     return parse_window_manager_state(command_output(result))
+
+
+def arkweb_core_is_ready(binary: Path, port: int, timeout: float = 20,) -> bool:
+    """Confirma a presença da biblioteca instalada do engine ArkWeb x86_64."""
+
+    command = (
+
+        f"if test -f {ARKWEB_ENGINE_PATH}; then "
+        f"echo {ARKWEB_READY_MARKER}; else echo {ARKWEB_MISSING_MARKER}; fi"
+
+    )
+    connect_hdc(binary, port)
+    result = run_hdc(
+
+        binary,
+        ["-t", hdc_target(port), "shell", command],
+        timeout=timeout,
+
+    )
+
+    if not command_succeeded(result):
+
+        details = command_output(result) or f"exit code {result.returncode}"
+
+        raise HdcCommandError(f"[X] unable to inspect the HarmonyOS ArkWebCore: {details}")
+
+    output = command_output(result)
+
+    if ARKWEB_READY_MARKER in output:
+
+        return True
+
+    if ARKWEB_MISSING_MARKER in output:
+
+        return False
+
+    raise HdcCommandError(f"[X] HarmonyOS ArkWebCore probe returned an unknown response: {output or '(empty)'}")
