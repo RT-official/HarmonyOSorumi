@@ -5,6 +5,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from harmony.bootstrap import BootstrapError, prepare_harmony_guest
 from harmony.config import DeviceConfigError, load_device_images
 from harmony.hdc import (
 
@@ -220,6 +221,45 @@ def command_wake(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def command_prepare(arguments: argparse.Namespace) -> int:
+
+    paths = ProjectPaths.discover()
+
+    try:
+
+        state = load_active_runtime_state(paths)
+
+        if state is None:
+
+            raise RuntimePreparationError("[X] HarmonyOS is not running")
+
+        binary = require_hdc_binary(paths)
+        result = prepare_harmony_guest(
+
+            paths,
+            binary,
+            state,
+            arguments.hdc_timeout,
+            arguments.transfer_timeout,
+            arguments.install_timeout,
+            arguments.arkweb_timeout,
+            arguments.unlock_timeout,
+
+        )
+
+    except (BootstrapError, RuntimePreparationError, RuntimeStateError) as error:
+
+        print(error, file=sys.stderr)
+
+        return 1
+
+    arkweb = "installed" if result.arkweb_installed else "already available"
+    print(f"[OK] HarmonyOS guest is ready: ArkWebCore {arkweb}")
+    print(f"SceneBoard: {result.scene_board.focus.value}")
+
+    return 0
+
+
 def command_send(arguments: argparse.Namespace) -> int:
 
     paths = ProjectPaths.discover()
@@ -412,6 +452,54 @@ def create_parser() -> argparse.ArgumentParser:
 
     )
     wake.set_defaults(handler=command_wake)
+
+    prepare = commands.add_parser(
+
+        "prepare",
+        help="prepare services and the graphical session after boot",
+
+    )
+    prepare.add_argument(
+
+        "--hdc-timeout",
+        type=float,
+        default=180,
+        help="maximum HDC readiness time in seconds",
+
+    )
+    prepare.add_argument(
+
+        "--transfer-timeout",
+        type=float,
+        default=300,
+        help="maximum ArkWeb module transfer time in seconds",
+
+    )
+    prepare.add_argument(
+
+        "--install-timeout",
+        type=float,
+        default=180,
+        help="maximum ArkWeb package installation time in seconds",
+
+    )
+    prepare.add_argument(
+
+        "--arkweb-timeout",
+        type=float,
+        default=30,
+        help="maximum ArkWeb publication time in seconds",
+
+    )
+    prepare.add_argument(
+
+        "--unlock-timeout",
+        type=float,
+        default=45,
+        help="maximum SceneBoard unlock time in seconds",
+
+    )
+    prepare.set_defaults(handler=command_prepare)
 
     shell = commands.add_parser(
 
