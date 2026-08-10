@@ -26,6 +26,7 @@ from harmony.runtime import (
     RuntimePreparationError,
     load_active_runtime_state,
     require_hdc_binary,
+    start_bootstrap_process,
     start_qemu,
     stop_qemu,
 
@@ -40,6 +41,7 @@ def command_start(arguments: argparse.Namespace) -> int:
 
     try:
 
+        require_hdc_binary(paths)
         images = load_device_images(arguments.config)
         options = default_machine_options()
         state = start_qemu(
@@ -51,6 +53,22 @@ def command_start(arguments: argparse.Namespace) -> int:
             arguments.hdc_port,
 
         )
+
+        try:
+
+            state = start_bootstrap_process(paths, state)
+
+        except RuntimePreparationError:
+
+            try:
+
+                stop_qemu(paths)
+
+            except (RuntimePreparationError, RuntimeStateError):
+
+                pass
+
+            raise
 
     except (
     
@@ -67,6 +85,8 @@ def command_start(arguments: argparse.Namespace) -> int:
         return 1
 
     print(f"[OK] HarmonyOS started with QEMU PID {state.pid}")
+    print(f"Bootstrap PID: {state.bootstrap_pid}")
+    print(f"Bootstrap log: {paths.bootstrap_log}")
     print(f"State: {paths.state_file}")
 
     return 0
