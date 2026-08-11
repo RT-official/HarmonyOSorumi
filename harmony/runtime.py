@@ -369,6 +369,45 @@ def start_bootstrap_process(paths: ProjectPaths, state: RuntimeState,) -> Runtim
     return updated
 
 
+def wait_for_bootstrap_process(paths: ProjectPaths, state: RuntimeState, timeout: float,) -> RuntimeState:
+    """Aguarda o helper atual e remove seu PID sem sobrescrever outro runtime."""
+
+    if timeout <= 0:
+
+        raise RuntimePreparationError(f"[X] invalid bootstrap wait timeout: {timeout}")
+
+    bootstrap_pid = state.bootstrap_pid
+
+    if bootstrap_pid is None:
+
+        return state
+
+    if process_matches_binary(bootstrap_pid, Path(sys.executable)) and not wait_for_process_exit(bootstrap_pid, timeout):
+
+        raise RuntimePreparationError(f"[X] bootstrap process {bootstrap_pid} did not exit in {timeout:g} seconds")
+
+    updated = replace(state, bootstrap_pid=None)
+    current = load_runtime_state(paths.state_file)
+
+    if (
+
+        current is not None
+        and current.pid == state.pid
+        and current.bootstrap_pid == bootstrap_pid
+
+    ):
+
+        try:
+
+            save_runtime_state(paths.state_file, updated)
+
+        except OSError as error:
+
+            raise RuntimePreparationError(f"[X] unable to clear the HarmonyOS bootstrap state: {error}") from error
+
+    return updated
+
+
 def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, options: MachineOptions, hdc_port: int = HDC_HOST_PORT,) -> RuntimeState:
     """Inicia uma instância gerenciada e persiste os dados para outros comandos."""
 
