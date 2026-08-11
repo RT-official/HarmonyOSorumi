@@ -210,6 +210,17 @@ def process_matches_binary(pid: int, binary: Path) -> bool:
     return process_path == binary.resolve()
 
 
+def bootstrap_process_is_running(state: RuntimeState,) -> bool:
+    """Confirma que o PID auxiliar ainda pertence ao interpretador do projeto."""
+
+    return (
+
+        state.bootstrap_pid is not None
+        and process_matches_binary(state.bootstrap_pid, Path(sys.executable))
+
+    )
+
+
 def load_active_runtime_state(paths: ProjectPaths) -> RuntimeState | None:
     """
     Retorna somente estados cujo PID ainda pertence ao QEMU do projeto.

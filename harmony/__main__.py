@@ -25,6 +25,7 @@ from harmony.qemu import HDC_HOST, HDC_HOST_PORT
 from harmony.runtime import (
 
     RuntimePreparationError,
+    bootstrap_process_is_running,
     load_active_runtime_state,
     require_hdc_binary,
     start_bootstrap_process,
@@ -117,6 +118,21 @@ def command_status(arguments: argparse.Namespace) -> int:
     print(f"[OK] HarmonyOS is running with QEMU PID {state.pid}")
     print(f"Configuration: {state.config_path}")
     print(f"HDC: {HDC_HOST}:{state.hdc_port}")
+
+    if state.bootstrap_pid is None:
+
+        bootstrap = "not scheduled"
+
+    elif bootstrap_process_is_running(state):
+
+        bootstrap = f"running with PID {state.bootstrap_pid}"
+
+    else:
+
+        bootstrap = "complete"
+
+    print(f"Bootstrap: {bootstrap}")
+    print(f"Bootstrap log: {paths.bootstrap_log}")
 
     return 0
 
