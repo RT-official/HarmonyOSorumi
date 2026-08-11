@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from harmony.bootstrap import BootstrapError, prepare_harmony_guest
+from harmony.browser import BrowserLaunchError, launch_browserce
 from harmony.config import DeviceConfigError, load_device_images
 from harmony.hdc import (
 
@@ -29,6 +30,7 @@ from harmony.runtime import (
     start_bootstrap_process,
     start_qemu,
     stop_qemu,
+    wait_for_bootstrap_process,
 
 )
 from harmony.session import SessionPreparationError, ensure_desktop_unlocked
@@ -280,6 +282,36 @@ def command_prepare(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def command_browser(arguments: argparse.Namespace) -> int:
+
+    paths = ProjectPaths.discover()
+
+    try:
+
+        state = load_active_runtime_state(paths)
+
+        if state is None:
+
+            raise RuntimePreparationError("[X] HarmonyOS is not running")
+
+        binary = require_hdc_binary(paths)
+        state = wait_for_bootstrap_process(paths, state, arguments.bootstrap_timeout)
+        prepare_harmony_guest(paths, binary, state)
+        browser = launch_browserce(binary, state.hdc_port, arguments.timeout)
+
+    except (BrowserLaunchError, BootstrapError, RuntimePreparationError, RuntimeStateError) as error:
+
+        print(error, file=sys.stderr)
+
+        return 1
+
+    processes = ", ".join(str(pid) for pid in browser.browser_processes)
+    print(f"[OK] BrowserCE is running with PID {processes}")
+    print(f"Composer: {browser.composer_pid}")
+
+    return 0
+
+
 def command_send(arguments: argparse.Namespace) -> int:
 
     paths = ProjectPaths.discover()
@@ -520,6 +552,30 @@ def create_parser() -> argparse.ArgumentParser:
 
     )
     prepare.set_defaults(handler=command_prepare)
+
+    browser = commands.add_parser(
+
+        "browser",
+        help="prepare the guest and start BrowserCE",
+
+    )
+    browser.add_argument(
+
+        "--bootstrap-timeout",
+        type=float,
+        default=900,
+        help="maximum automatic bootstrap wait time in seconds",
+
+    )
+    browser.add_argument(
+
+        "--timeout",
+        type=float,
+        default=180,
+        help="maximum BrowserCE startup time in seconds",
+
+    )
+    browser.set_defaults(handler=command_browser)
 
     shell = commands.add_parser(
 
