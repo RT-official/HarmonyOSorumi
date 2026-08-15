@@ -74,6 +74,48 @@ def validate_device_images(images: DeviceImages) -> None:
         raise DeviceConfigError(f"[X] device image files were not found:\n{details}")
 
 
+def write_device_config(config_path: Path, images: DeviceImages, overwrite: bool = False,) -> Path:
+    """Grava uma configuração local somente depois de validar todas as imagens."""
+
+    config_path = config_path.expanduser().resolve()
+    validate_device_images(images)
+
+    if config_path.exists() and not overwrite:
+
+        raise DeviceConfigError(f"[X] device configuration already exists: {config_path}")
+
+    config = {
+
+        "images": {
+
+            name: str(getattr(images, name).expanduser().resolve())
+            for name in IMAGE_NAMES
+
+        }
+
+    }
+    temporary = config_path.with_suffix(config_path.suffix + ".tmp")
+
+    try:
+
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(
+
+            json.dumps(config, indent=2) + "\n",
+            encoding="utf-8",
+
+        )
+        temporary.replace(config_path)
+
+    except OSError as error:
+
+        temporary.unlink(missing_ok=True)
+
+        raise DeviceConfigError(f"[X] unable to write device configuration: {config_path}") from error
+
+    return config_path
+
+
 def load_device_images(config_path: Path) -> DeviceImages:
     """Carrega os caminhos sem impor onde as imagens devem ser armazenadas."""
 
