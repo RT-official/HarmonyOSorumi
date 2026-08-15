@@ -278,6 +278,14 @@ def require_hdc_port_available(port: int) -> None:
 
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
 
+            # O libslirp habilita SO_REUSEADDR nos hosts Unix para aceitar uma
+            # porta que ainda possui conexões encerradas em TIME_WAIT. A
+            # sondagem deve usar a mesma regra para não rejeitar uma porta que
+            # o próprio backend do QEMU conseguiria reutilizar.
+            if os.name != "nt":
+
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
             probe.bind((HDC_HOST, port))
 
     except OSError as error:
