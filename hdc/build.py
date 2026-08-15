@@ -22,6 +22,18 @@ SOURCE_ROOT = WORK_ROOT / "openharmony"
 GENERATED_ROOT = WORK_ROOT / "generated"
 OUTPUT_ROOT = ROOT / "bin"
 
+WINDOWS_RUNTIME_LIBRARIES = (
+
+    "libcrypto-3-x64.dll",
+    "libgcc_s_seh-1.dll",
+    "liblz4.dll",
+    "libstdc++-6.dll",
+    "libusb-1.0.dll",
+    "libuv-1.dll",
+    "libwinpthread-1.dll",
+
+)
+
 REPOSITORIES = {
 
     "developtools/hdc": (
@@ -344,6 +356,28 @@ def msys_path(bash: Path, path: Path) -> str:
     )
 
 
+def copy_windows_runtime(mingw_bin: Path, destination: Path) -> None:
+    """Copia as dependencias necessarias para executar o HDC fora do MSYS2."""
+
+    missing = [
+
+        name for name in WINDOWS_RUNTIME_LIBRARIES if not (mingw_bin / name).is_file()
+
+    ]
+
+    if missing:
+
+        raise HdcBuildError(
+
+            "required Windows runtime libraries were not found: " + ", ".join(missing)
+
+        )
+
+    for name in WINDOWS_RUNTIME_LIBRARIES:
+
+        shutil.copy2(mingw_bin / name, destination / name)
+
+
 def build_windows(install_system: bool) -> Path:
     """Compila o cliente oficial usando o toolchain MinGW64 do MSYS2."""
 
@@ -399,14 +433,7 @@ g++ -std=c++17 -O2 {flags} \
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(built, destination)
     mingw_bin = bash.parents[2] / "mingw64" / "bin"
-
-    for name in ("libusb-1.0.dll", "libuv.dll", "libcrypto-3-x64.dll", "liblz4.dll"):
-
-        source = mingw_bin / name
-
-        if source.is_file():
-
-            shutil.copy2(source, destination.parent / name)
+    copy_windows_runtime(mingw_bin, destination.parent)
 
     return destination
 
