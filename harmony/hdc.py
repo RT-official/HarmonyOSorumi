@@ -32,6 +32,12 @@ ARKWEB_READY_MARKER = "ARKWEB_READY"
 ARKWEB_MISSING_MARKER = "ARKWEB_MISSING"
 ABILITY_IDENTIFIER_PATTERN = r"[A-Za-z0-9_.]+"
 
+# O backend SLIRP do QEMU entrega esta topologia ao adaptador Express. O
+# serviço de rede do guest pode remover a rota criada pelo ramdisk durante o
+# boot, portanto o launcher a restaura depois que o sistema estiver pronto.
+NETWORK_INTERFACE = "eth0"
+NETWORK_GATEWAY = "10.0.2.2"
+
 
 class HdcCommandError(RuntimeError):
     """Indica que o cliente oficial não concluiu a operação solicitada."""
@@ -288,6 +294,35 @@ def keep_harmony_display_awake(binary: Path, port: int, timeout: float = 15,) ->
         details = command_output(result) or f"exit code {result.returncode}"
 
         raise HdcCommandError(f"[X] unable to keep the HarmonyOS display awake: {details}")
+
+    return result
+
+
+def configure_harmony_network(binary: Path, port: int, timeout: float = 15,) -> subprocess.CompletedProcess[str]:
+    """Restaura e confirma a rota padrão usada pela rede SLIRP do QEMU."""
+
+    expected_route = f"default via {NETWORK_GATEWAY} dev {NETWORK_INTERFACE}"
+    command = (
+
+        f"ip route replace default via {NETWORK_GATEWAY} "
+        f"dev {NETWORK_INTERFACE} && ip route show default"
+
+    )
+    connect_hdc(binary, port)
+    result = run_hdc(
+
+        binary,
+        ["-t", hdc_target(port), "shell", command],
+        timeout=timeout,
+
+    )
+    output = command_output(result)
+
+    if not command_succeeded(result) or expected_route not in output:
+
+        details = output or f"exit code {result.returncode}"
+
+        raise HdcCommandError(f"[X] unable to configure the HarmonyOS network: {details}")
 
     return result
 

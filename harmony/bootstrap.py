@@ -4,7 +4,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harmony.arkweb import ArkWebPreparationError, ensure_arkweb_core
-from harmony.hdc import HdcCommandError, keep_harmony_display_awake, wait_for_hdc
+from harmony.hdc import (
+
+    HdcCommandError,
+    configure_harmony_network,
+    keep_harmony_display_awake,
+    wait_for_hdc,
+
+)
 from harmony.paths import ProjectPaths
 from harmony.sceneboard import SceneBoardState
 from harmony.session import SessionPreparationError, ensure_desktop_unlocked
@@ -29,7 +36,8 @@ def prepare_harmony_guest(paths: ProjectPaths, binary: Path, state: RuntimeState
     A ordem reproduz o fluxo estabilizado durante a pesquisa: o HDC deve estar
     funcional antes da preparação do ArkWeb; a tela é acordada somente depois
     da instalação; por fim, o SceneBoard confirma que o launcher pode receber
-    interação do usuário.
+    interação do usuário e a rota de rede é restaurada depois que os serviços
+    do sistema já estabilizaram.
     """
 
     try:
@@ -54,6 +62,7 @@ def prepare_harmony_guest(paths: ProjectPaths, binary: Path, state: RuntimeState
             unlock_timeout,
 
         )
+        configure_harmony_network(binary, state.hdc_port)
 
     except (ArkWebPreparationError, HdcCommandError, SessionPreparationError) as error:
 
