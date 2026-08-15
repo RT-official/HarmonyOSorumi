@@ -7,7 +7,8 @@ from pathlib import Path
 
 from harmony.bootstrap import BootstrapError, prepare_harmony_guest
 from harmony.browser import BrowserLaunchError, launch_browserce
-from harmony.config import DeviceConfigError, load_device_images
+from harmony.config import DeviceConfigError, load_device_images, write_device_config
+from harmony.device import DeviceImages
 from harmony.hdc import (
 
     HdcCommandError,
@@ -419,6 +420,35 @@ def command_receive(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def command_configure(arguments: argparse.Namespace) -> int:
+
+    images = DeviceImages(
+
+        kernel=arguments.kernel,
+        ramdisk=arguments.ramdisk,
+        system=arguments.system,
+        vendor=arguments.vendor,
+        sys_prod=arguments.sys_prod,
+        userdata=arguments.userdata,
+        cache=arguments.cache,
+
+    )
+
+    try:
+
+        config_path = write_device_config(arguments.config, images, arguments.force)
+
+    except DeviceConfigError as error:
+
+        print(error, file=sys.stderr)
+
+        return 1
+
+    print(f"[OK] HarmonyOS device configuration created: {config_path}")
+
+    return 0
+
+
 def command_validate(arguments: argparse.Namespace) -> int:
 
     try:
@@ -450,6 +480,41 @@ def create_parser() -> argparse.ArgumentParser:
     )
 
     commands = parser.add_subparsers(dest="command")
+    configure = commands.add_parser(
+
+        "configure",
+        help="create a local HarmonyOS device configuration",
+
+    )
+    configure.add_argument(
+
+        "config",
+        type=Path,
+        help="destination path for the device JSON configuration",
+
+    )
+
+    for name in ("kernel", "ramdisk", "system", "vendor", "sys-prod", "userdata", "cache"):
+
+        configure.add_argument(
+
+            f"--{name}",
+            dest=name.replace("-", "_"),
+            type=Path,
+            required=True,
+            help=f"path to the HarmonyOS {name} image",
+
+        )
+
+    configure.add_argument(
+
+        "--force",
+        action="store_true",
+        help="replace an existing device configuration",
+
+    )
+    configure.set_defaults(handler=command_configure)
+
     start = commands.add_parser(
 
         "start",
