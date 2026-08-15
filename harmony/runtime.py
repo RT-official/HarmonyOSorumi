@@ -295,20 +295,35 @@ def require_hdc_port_available(port: int) -> None:
 
 def windows_qemu_environment(environment: dict[str, str]) -> dict[str, str]:
 
-    msys2_root = Path(environment.get("MSYS2_ROOT", r"C:\msys64"))
+    configured_root = environment.get("MSYS2_ROOT")
+    candidates = [Path(configured_root)] if configured_root else []
+    candidates.extend((Path(r"C:\msys64"), Path(r"C:\tools\msys64")))
+    msys2_root: Path | None = None
+
+    for candidate in candidates:
+
+        if all(
+
+            path.is_dir()
+            for path in (candidate / "mingw64" / "bin", candidate / "usr" / "bin")
+
+        ):
+
+            msys2_root = candidate
+            break
+
+    if msys2_root is None:
+
+        searched = ", ".join(str(candidate) for candidate in candidates)
+
+        raise RuntimePreparationError(f"[X] MSYS2 runtime was not found in: {searched}")
+
     runtime_paths = (
 
         msys2_root / "mingw64" / "bin",
         msys2_root / "usr" / "bin",
 
     )
-    missing = [path for path in runtime_paths if not path.is_dir()]
-
-    if missing:
-
-        details = ", ".join(str(path) for path in missing)
-
-        raise RuntimePreparationError(f"[X] MSYS2 runtime directories were not found: {details}")
 
     environment["PATH"] = os.pathsep.join(
 
