@@ -144,6 +144,22 @@ def wait_for_process_exit(pid: int, timeout: float = QEMU_STOP_TIMEOUT_SECONDS) 
     return not process_is_running(pid)
 
 
+def request_windows_qemu_shutdown(pid: int) -> bool:
+    """Tenta encerrar o QEMU pelo fluxo normal da janela antes de forçá-lo."""
+
+    from harmony.windows import WindowsInteractionError, close_qemu_window
+
+    try:
+
+        close_qemu_window(pid)
+
+    except (OSError, WindowsInteractionError):
+
+        return False
+
+    return True
+
+
 def windows_process_path(pid: int) -> Path | None:
     """Obtém o executável associado ao PID sem depender de ferramentas externas."""
 
@@ -548,6 +564,22 @@ def stop_qemu(paths: ProjectPaths) -> RuntimeState | None:
                 f"{QEMU_STOP_TIMEOUT_SECONDS:g} seconds"
 
             )
+
+    if (
+
+        os.name == "nt"
+        and request_windows_qemu_shutdown(state.pid)
+        and wait_for_process_exit(state.pid)
+
+    ):
+
+        paths.state_file.unlink(missing_ok=True)
+
+        if bootstrap_error is not None:
+
+            raise bootstrap_error
+
+        return state
 
     if not terminate_process(state.pid):
 

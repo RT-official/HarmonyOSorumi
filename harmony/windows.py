@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 
 QEMU_WINDOW_TITLE = "HarmonyOS Next - Keowu.re@Huawei"
+WM_CLOSE = 0x0010
 WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
@@ -127,6 +128,30 @@ def find_qemu_window(pid: int,) -> NativeWindow:
     """Localiza a janela de display associada ao QEMU gerenciado."""
 
     return select_qemu_window(list_process_windows(pid), pid)
+
+
+def close_qemu_window(pid: int,) -> None:
+    """Solicita o encerramento normal pela janela nativa do QEMU."""
+
+    if os.name != "nt":
+
+        raise WindowsInteractionError("[X] native QEMU windows are available only on Windows")
+
+    window = find_qemu_window(pid)
+    user32 = ctypes.windll.user32
+    user32.PostMessageW.argtypes = (
+
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+
+    )
+    user32.PostMessageW.restype = wintypes.BOOL
+
+    if not user32.PostMessageW(window.handle, WM_CLOSE, 0, 0):
+
+        raise ctypes.WinError()
 
 
 def window_client_size(window: NativeWindow,) -> tuple[int, int]:
