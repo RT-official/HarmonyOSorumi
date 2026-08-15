@@ -39,6 +39,10 @@ hdc/work/
 *.nam
 *.til
 
+# IDA databases published with the Teleport research
+!research_ida_idbs/
+!research_ida_idbs/*.i64
+
 # Local development tools
 .agents/
 .codex/

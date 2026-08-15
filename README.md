@@ -31,6 +31,7 @@ The goal is to make it easier to use other images in the future, but current com
 | `scripts/` | Scripts for validating, preparing, and building QEMU |
 | `harmony/` | Launcher, device configuration, runtime, and guest integration |
 | `hdc/` | Builder for the official OpenHarmony HDC client on Linux and Windows |
+| `research_ida_idbs/` | IDA databases used to reverse engineer the host emulator and guest graphics libraries |
 
 The QEMU submodule remains clean. The project creates a worktree at `workspace/qemu-7.1` and applies the files registered in `qemu-overlay/manifest.json` to it. Replaced upstream files have their original hashes recorded in the manifest to prevent the overlay from being applied to an incompatible version.
 
@@ -192,7 +193,9 @@ logs/harmony-bootstrap.log
 
 I want to emphasize that **the Teleport Express implementation in this project is not Huawei's original source code, nor is it claimed to be an identical reproduction.** It is a compatibility implementation built from behavior observed in the official emulator and guest.
 
-The host analysis used the `Emulator.exe.i64`, `Huawei-Emulator-teleport.i64`, `Huawei-Emulator-teleport-eglimage.i64`, and `Huawei-Emulator-teleport-gbuffer.i64` databases. Guest behavior was correlated with `HarmonyOS-libdgles.i64`, `HarmonyOS-libdisplay-composer-vendor.i64`, `HarmonyOS-render-service-base.i64`, and `HarmonyOS-libskia-canvaskit.i64`, as well as execution traces and traffic observed in the VirtIO queues.
+The databases used during this research are organized under `research_ida_idbs/`. Host analysis used `Emulator.exe.i64`, `Huawei-Emulator-teleport.i64`, `Huawei-Emulator-teleport-eglimage.i64`, and `Huawei-Emulator-teleport-gbuffer.i64`.
+
+Guest behavior was correlated with `HarmonyOS-libdgles.i64`, `HarmonyOS-libdisplay-composer-vendor.i64`, `HarmonyOS-render-service-base.i64`, and `HarmonyOS-libskia-canvaskit.i64`. The directory also preserves the `libdgles.z.so.i64` and `librender_service_base.z.so.i64` databases under the original guest library names. Execution traces and traffic observed in the VirtIO queues were used together with these databases.
 
 Comments in the Teleport device identify the procedures recovered in IDA that were used as references for registers, RPCs, interrupts, synchronization, input, and graphical composition.
 
