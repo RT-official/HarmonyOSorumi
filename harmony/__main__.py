@@ -20,7 +20,7 @@ from harmony.hdc import (
     wait_for_hdc,
 
 )
-from harmony.host import UnsupportedHostError, default_machine_options
+from harmony.host import UnsupportedHostError
 from harmony.paths import ProjectPaths
 from harmony.preflight import check_runtime_requirements
 from harmony.qemu import HDC_HOST, HDC_HOST_PORT
@@ -46,16 +46,14 @@ def command_start(arguments: argparse.Namespace) -> int:
 
     try:
 
-        require_hdc_binary(paths)
-        images = load_device_images(arguments.config)
-        options = default_machine_options()
+        requirements = check_runtime_requirements(paths, arguments.config, arguments.hdc_port)
         state = start_qemu(
 
             paths,
             arguments.config,
-            images,
-            options,
-            arguments.hdc_port,
+            requirements.images,
+            requirements.options,
+            requirements.hdc_port,
 
         )
 
