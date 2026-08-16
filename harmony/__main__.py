@@ -22,6 +22,7 @@ from harmony.hdc import (
 )
 from harmony.host import UnsupportedHostError, default_machine_options
 from harmony.paths import ProjectPaths
+from harmony.preflight import check_runtime_requirements
 from harmony.qemu import HDC_HOST, HDC_HOST_PORT
 from harmony.runtime import (
 
@@ -470,6 +471,37 @@ def command_validate(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def command_check(arguments: argparse.Namespace) -> int:
+
+    paths = ProjectPaths.discover()
+
+    try:
+
+        requirements = check_runtime_requirements(paths, arguments.config, arguments.hdc_port)
+
+    except (
+
+        DeviceConfigError,
+        RuntimePreparationError,
+        RuntimeStateError,
+        UnsupportedHostError,
+        ValueError,
+
+    ) as error:
+
+        print(error, file=sys.stderr)
+
+        return 1
+
+    print("[OK] HarmonyOS runtime requirements are available")
+    print(f"QEMU: {requirements.qemu_binary}")
+    print(f"HDC: {requirements.hdc_binary}")
+    print(f"Accelerator: {requirements.options.accelerator}")
+    print(f"HDC endpoint: {HDC_HOST}:{requirements.hdc_port}")
+
+    return 0
+
+
 def create_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
@@ -514,6 +546,29 @@ def create_parser() -> argparse.ArgumentParser:
 
     )
     configure.set_defaults(handler=command_configure)
+
+    check = commands.add_parser(
+
+        "check",
+        help="check the host and device before starting HarmonyOS",
+
+    )
+    check.add_argument(
+
+        "config",
+        type=Path,
+        help="path to the device JSON configuration",
+
+    )
+    check.add_argument(
+
+        "--hdc-port",
+        type=int,
+        default=HDC_HOST_PORT,
+        help="host TCP port reserved for the guest HDC service",
+
+    )
+    check.set_defaults(handler=command_check)
 
     start = commands.add_parser(
 
