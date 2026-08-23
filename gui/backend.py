@@ -6,13 +6,16 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 from typing import Callable
+from urllib.error import URLError
 
 import psutil
 
-from gui.store import GuiStore, InstanceRecord
+from gui.store import DownloadRecord, GuiStore, InstanceRecord
 from harmony.hdc import hdc_target
 from harmony.paths import ProjectPaths
 from harmony.qemu import HDC_HOST
@@ -22,6 +25,7 @@ from harmony.state import RuntimeStateError
 
 HDC_SERVER_PORT = 8710
 OutputCallback = Callable[[bool, str], None]
+ProgressCallback = Callable[[DownloadRecord], None]
 
 
 @dataclass(slots=True)
@@ -281,6 +285,100 @@ class EmulatorBackend:
     def open_browser(self, callback: OutputCallback,) -> None:
 
         self.run_cli(["browser"], callback)
+
+    def start_download(self, record: DownloadRecord, callback: ProgressCallback,) -> None:
+        """Transfere uma imagem sem bloquear a thread responsável pela interface."""
+
+        def worker() -> None:
+
+            destination = Path(record.destination).expanduser()
+            temporary = destination.with_suffix(destination.suffix + ".part")
+
+            try:
+
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                temporary.unlink(missing_ok=True)
+                record.status = "Downloading"
+                record.progress = 0.0
+                record.downloaded = 0
+                record.total = 0
+                record.error = ""
+                self.store.upsert_download(record)
+                callback(record)
+
+                request = urllib.request.Request(
+
+                    record.url,
+                    headers={"User-Agent": "HarmonyOS-Emulator-Manager/1.0"},
+
+                )
+
+                with urllib.request.urlopen(request, timeout=30) as response:
+
+                    length = response.headers.get("Content-Length", "0")
+                    record.total = int(length) if length.isdigit() else 0
+                    last_update = 0.0
+
+                    with temporary.open("wb") as output:
+
+                        while True:
+
+                            chunk = response.read(256 * 1024)
+
+                            if not chunk:
+
+                                break
+
+                            output.write(chunk)
+                            record.downloaded += len(chunk)
+
+                            if record.total:
+
+                                record.progress = min(
+
+                                    1.0,
+                                    record.downloaded / record.total,
+
+                                )
+
+                            now = time.monotonic()
+
+                            if now - last_update >= 0.2:
+
+                                self.store.upsert_download(record)
+                                callback(record)
+                                last_update = now
+
+                if record.total and record.downloaded != record.total:
+
+                    raise OSError(
+
+                        "Download ended before the announced content length was received"
+
+                    )
+
+                temporary.replace(destination)
+                record.progress = 1.0
+                record.status = "Complete"
+                self.store.add_activity("success", "Download complete", record.name)
+
+            except (HTTPException, OSError, URLError, ValueError) as error:
+
+                temporary.unlink(missing_ok=True)
+                record.status = "Failed"
+                record.error = str(error)
+                self.store.add_activity(
+
+                    "error",
+                    "Download failed",
+                    f"{record.name}: {error}",
+
+                )
+
+            self.store.upsert_download(record)
+            callback(record)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     @staticmethod
     def disk_usage(paths: list[Path],) -> int:

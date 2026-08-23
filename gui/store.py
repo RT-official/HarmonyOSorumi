@@ -5,6 +5,7 @@ import os
 import platform
 import re
 import tempfile
+import threading
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
@@ -103,6 +104,7 @@ class GuiStore:
         self.activity_path = self.data_directory / "activity.json"
         self.downloads_path = self.data_directory / "downloads.json"
         self.settings_path = self.data_directory / "settings.json"
+        self._records_lock = threading.RLock()
 
         self._import_existing_configuration()
 
@@ -318,10 +320,17 @@ class GuiStore:
 
     ) -> None:
 
-        records = self.activities()
-        records.insert(0, ActivityRecord(current_time(), level, title, detail, instance_id))
+        with self._records_lock:
 
-        self._write(self.activity_path, [asdict(record) for record in records[:500]])
+            records = self.activities()
+            records.insert(
+
+                0,
+                ActivityRecord(current_time(), level, title, detail, instance_id),
+
+            )
+
+            self._write(self.activity_path, [asdict(record) for record in records[:500]])
 
     def clear_activity(self,) -> None:
 
@@ -333,27 +342,31 @@ class GuiStore:
 
     def save_downloads(self, records: list[DownloadRecord],) -> None:
 
-        self._write(self.downloads_path, [asdict(record) for record in records])
+        with self._records_lock:
+
+            self._write(self.downloads_path, [asdict(record) for record in records])
 
     def upsert_download(self, record: DownloadRecord,) -> None:
 
-        records = self.downloads()
+        with self._records_lock:
 
-        for index, current in enumerate(records):
+            records = self.downloads()
 
-            if current.id != record.id:
+            for index, current in enumerate(records):
 
-                continue
+                if current.id != record.id:
 
-            records[index] = record
+                    continue
 
-            break
+                records[index] = record
 
-        else:
+                break
 
-            records.insert(0, record)
+            else:
 
-        self.save_downloads(records[:200])
+                records.insert(0, record)
+
+            self.save_downloads(records[:200])
 
     def settings(self,) -> dict[str, Any]:
 

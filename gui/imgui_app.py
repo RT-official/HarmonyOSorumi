@@ -8,13 +8,14 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from imgui_bundle import ImVec2, ImVec4, hello_imgui, icons_fontawesome_4 as fa, imgui, immapp
 from imgui_bundle import portable_file_dialogs as pfd
 
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.imgui_theme import apply_theme, palette
-from gui.store import GuiStore, InstanceRecord, instance_identifier
+from gui.store import DownloadRecord, GuiStore, InstanceRecord, instance_identifier
 from harmony.config import load_device_images, write_device_config
 from harmony.device import DeviceImages
 
@@ -135,9 +136,10 @@ class HarmonyEmulatorApp:
         self.modal_pending = False
         self.modal_error = ""
         self.instance_form: dict[str, Any] = {}
+        self.download_form: dict[str, str] = {}
         self.instance_tab = "Identity"
         self.file_dialog: Any = None
-        self.file_dialog_target: str | None = None
+        self.file_dialog_target: str | tuple[str, str] | None = None
         self.font_regular: Any = None
         self.font_bold: Any = None
 
@@ -298,6 +300,10 @@ class HarmonyEmulatorApp:
         elif self.page == "Images":
 
             self._render_images()
+
+        elif self.page == "Downloads":
+
+            self._render_downloads()
 
         else:
 
@@ -875,6 +881,93 @@ class HarmonyEmulatorApp:
             imgui.end_child()
             imgui.pop_id()
 
+    def _render_downloads(self,) -> None:
+
+        imgui.begin_child(
+
+            "downloads-toolbar",
+            (0.0, 52.0),
+            imgui.ChildFlags_.borders,
+            imgui.WindowFlags_.no_scrollbar | imgui.WindowFlags_.no_scroll_with_mouse,
+
+        )
+        imgui.set_cursor_pos_y(imgui.get_cursor_pos_y() + 5.0)
+        imgui.align_text_to_frame_padding()
+        imgui.text("Image transfers")
+        imgui.same_line(self._right_x(132.0))
+
+        if self._primary_button(f"{fa.ICON_FA_DOWNLOAD}  New Download"):
+
+            self._open_download_modal()
+
+        imgui.end_child()
+        imgui.spacing()
+
+        if not self.downloads:
+
+            imgui.begin_child(
+
+                "downloads-empty",
+                (0.0, 0.0),
+                imgui.ChildFlags_.borders,
+                imgui.WindowFlags_.no_scrollbar | imgui.WindowFlags_.no_scroll_with_mouse,
+
+            )
+            title = "No downloads"
+            detail = "Download a compatible image archive from a URL you trust."
+            available = imgui.get_content_region_avail()
+            top = imgui.get_cursor_pos_y()
+            imgui.set_cursor_pos_y(top + max(24.0, available.y * 0.34))
+            imgui.set_cursor_pos_x(
+
+                max(
+
+                    imgui.get_cursor_pos_x(),
+                    (imgui.get_window_width() - imgui.calc_text_size(title).x) * 0.5,
+
+                )
+
+            )
+            imgui.text(title)
+            imgui.set_cursor_pos_x(
+
+                max(
+
+                    imgui.get_cursor_pos_x(),
+                    (imgui.get_window_width() - imgui.calc_text_size(detail).x) * 0.5,
+
+                )
+
+            )
+            imgui.text_colored(palette(self.dark)["muted"], detail)
+            imgui.end_child()
+
+            return
+
+        for record in self.downloads:
+
+            imgui.push_id(record.id)
+            imgui.begin_child("download-card", (0.0, 110.0), imgui.ChildFlags_.borders)
+            imgui.text(record.name)
+            imgui.same_line(self._right_x(100.0))
+            self._status_text(record.status)
+            imgui.text_colored(palette(self.dark)["muted"], record.destination)
+            imgui.progress_bar(record.progress, (-1.0, 16.0), f"{record.progress * 100:.0f}%")
+            detail = record.error or (
+
+                f"{format_bytes(record.downloaded)} / "
+                f"{format_bytes(record.total) if record.total else 'Unknown'}"
+
+            )
+            imgui.text_colored(
+
+                palette(self.dark)["error"] if record.error else palette(self.dark)["muted"],
+                detail,
+
+            )
+            imgui.end_child()
+            imgui.pop_id()
+
     def _render_instance_detail(self,) -> None:
 
         instance = next(
@@ -1178,6 +1271,10 @@ class HarmonyEmulatorApp:
                 message = output or f"{label} completed"
                 self._toast(message, "success" if success else "error", 7.0)
 
+            elif event == "download":
+
+                self._reload_data()
+
     def _run_backend(
 
         self,
@@ -1354,6 +1451,7 @@ class HarmonyEmulatorApp:
         renderers: dict[str, Callable[[], None]] = {
 
             "Instance": self._render_instance_modal,
+            "Download Image": self._render_download_modal,
             "Delete Instance": self._render_delete_modal,
 
         }
@@ -1694,6 +1792,117 @@ class HarmonyEmulatorApp:
 
             self.modal_error = str(error)
 
+    def _open_download_modal(self,) -> None:
+
+        destination = (
+
+            Path(str(self.store.settings()["downloads_directory"]))
+            / "harmonyos-image.zip"
+
+        )
+        self.download_form = {
+
+            "name": "",
+            "url": "",
+            "destination": str(destination),
+
+        }
+        self._open_modal("Download Image")
+
+    def _render_download_modal(self,) -> None:
+
+        if not self._begin_modal("Download Image", (640.0, 300.0)):
+
+            return
+
+        imgui.text("Download HarmonyOS image")
+        imgui.separator()
+        self._form_text("Display name", "name", self.download_form, "HarmonyOS image")
+        self._form_text("Download URL", "url", self.download_form, "https://...")
+        imgui.text_colored(palette(self.dark)["muted"], "DESTINATION")
+        imgui.set_next_item_width(-88.0)
+        _, self.download_form["destination"] = imgui.input_text(
+
+            "##download-destination",
+            self.download_form["destination"],
+
+        )
+        imgui.same_line()
+
+        if imgui.button("Browse", (78.0, 0.0)):
+
+            self.file_dialog = pfd.save_file(
+
+                "Save image archive",
+                self.download_form["destination"],
+
+            )
+            self.file_dialog_target = ("download", "destination")
+
+        if self.modal_error:
+
+            imgui.text_colored(palette(self.dark)["error"], self.modal_error)
+
+        imgui.set_cursor_pos_y(
+
+            max(imgui.get_cursor_pos_y(), imgui.get_window_height() - 66.0)
+
+        )
+        imgui.separator()
+
+        if imgui.button("Cancel", (90.0, 32.0)):
+
+            self._close_modal()
+
+        imgui.same_line()
+
+        if self._primary_button("Download", (100.0, 32.0)):
+
+            self._save_download()
+
+        imgui.end_popup()
+
+    def _save_download(self,) -> None:
+
+        name = self.download_form["name"].strip()
+        url = self.download_form["url"].strip()
+        destination = self.download_form["destination"].strip()
+
+        if not name or not url or not destination:
+
+            self.modal_error = "Name, URL and destination are required"
+
+            return
+
+        parsed_url = urlsplit(url)
+
+        if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
+
+            self.modal_error = "Download URL must contain an HTTP or HTTPS host"
+
+            return
+
+        identifier = datetime.now().strftime("download-%Y%m%d%H%M%S%f")
+        record = DownloadRecord(
+
+            identifier,
+            name,
+            url,
+            destination,
+            created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
+
+        )
+        self.store.upsert_download(record)
+        self._reload_data()
+        self.backend.start_download(
+
+            record,
+            lambda _record: self.events.put(("download", None)),
+
+        )
+        self._toast(f"Downloading {name}", "info")
+        self._close_modal()
+
     def _poll_file_dialog(self,) -> None:
 
         if self.file_dialog is None or not self.file_dialog.ready():
@@ -1710,7 +1919,15 @@ class HarmonyEmulatorApp:
             return
 
         value = result[0] if isinstance(result, list) else result
-        self.instance_form[target] = str(value)
+
+        if isinstance(target, tuple):
+
+            _form, key = target
+            self.download_form[key] = str(value)
+
+        else:
+
+            self.instance_form[target] = str(value)
 
     def _render_delete_modal(self,) -> None:
 
