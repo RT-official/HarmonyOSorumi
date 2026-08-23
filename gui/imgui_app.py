@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import queue
+import re
+import shlex
 import shutil
 import threading
 import time
@@ -104,6 +106,15 @@ class HarmonyEmulatorApp:
         ("cache", "Cache QCOW2"),
 
     )
+    CWD_MARKER = "__HARMONY_GUI_CWD__="
+    MAX_SHELL_OUTPUT = 300_000
+    ANSI_ESCAPE = re.compile(
+
+        r"(?:\x1b\][^\x07]*(?:\x07|\x1b\\)|"
+        r"\x1b(?:[@-_]|\[[0-?]*[ -/]*[@-~]))"
+
+    )
+    CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
     def __init__(self,) -> None:
 
@@ -143,6 +154,13 @@ class HarmonyEmulatorApp:
         self.instance_tab = "Identity"
         self.file_dialog: Any = None
         self.file_dialog_target: str | tuple[str, str] | None = None
+        self.log_source = 0
+        self.log_text = ""
+        self.shell_command = ""
+        self.shell_output = "HarmonyOS HDC interactive shell\n"
+        self.shell_cwd = "/"
+        self.shell_busy = False
+        self.shell_scroll_pending = False
         self.font_regular: Any = None
         self.font_bold: Any = None
 
@@ -420,11 +438,31 @@ class HarmonyEmulatorApp:
 
             self._reload_data()
             self._request_status(force=True)
+            self._toast("Interface data refreshed", "success")
 
         imgui.same_line()
-        self._icon_button("\uf15c", "System logs", "logs", disabled=True)
+
+        if self._icon_button("\uf15c", "System logs", "logs"):
+
+            self._open_modal("Logs")
+
         imgui.same_line()
-        self._icon_button(fa.ICON_FA_TERMINAL, "HDC Shell", "shell", disabled=True)
+
+        if self._icon_button(fa.ICON_FA_TERMINAL, "HDC Shell", "shell"):
+
+            if self.status_snapshot.running:
+
+                self._open_modal("HDC Shell")
+
+            else:
+
+                self._toast(
+
+                    "Start an instance before opening the HDC shell",
+                    "error",
+
+                )
+
         imgui.same_line()
         theme_icon = fa.ICON_FA_SUN if self.dark else fa.ICON_FA_MOON
 
@@ -1262,7 +1300,19 @@ class HarmonyEmulatorApp:
         imgui.text(instance.name)
         imgui.same_line()
         self._status_text("Running" if active else "Stopped")
-        imgui.same_line(self._right_x(228.0))
+        imgui.same_line(self._right_x(330.0))
+
+        if imgui.button(f"{fa.ICON_FA_TERMINAL}  Shell"):
+
+            if active:
+
+                self._open_modal("HDC Shell")
+
+            else:
+
+                self._toast("Start this instance before opening the shell", "error")
+
+        imgui.same_line()
 
         if imgui.button(f"{fa.ICON_FA_PENCIL_ALT}  Edit"):
 
@@ -1560,6 +1610,11 @@ class HarmonyEmulatorApp:
                 self.diagnostics = payload
                 self.diagnostics_loading = False
 
+            elif event == "shell":
+
+                success, output = payload
+                self._complete_shell(success, output)
+
     def _run_backend(
 
         self,
@@ -1715,6 +1770,26 @@ class HarmonyEmulatorApp:
         self.modal_pending = True
         self.modal_error = ""
 
+        if name == "Logs":
+
+            self._load_log()
+
+        elif name == "HDC Shell":
+
+            if (
+
+                not self.shell_output.strip()
+                or self.shell_output == "HarmonyOS HDC interactive shell\n"
+
+            ):
+
+                self.shell_output = (
+
+                    "HarmonyOS HDC interactive shell\n"
+                    f"Connected to 127.0.0.1:{self.status_snapshot.hdc_port}\n\n"
+
+                )
+
     def _close_modal(self,) -> None:
 
         imgui.close_current_popup()
@@ -1739,6 +1814,8 @@ class HarmonyEmulatorApp:
             "Download Image": self._render_download_modal,
             "Delete Instance": self._render_delete_modal,
             "Clear Activity": self._render_clear_activity_modal,
+            "Logs": self._render_logs_modal,
+            "HDC Shell": self._render_shell_modal,
 
         }
         renderer = renderers.get(self.modal_name)
@@ -2264,6 +2341,243 @@ class HarmonyEmulatorApp:
 
         imgui.end_disabled()
         imgui.end_popup()
+
+    def _load_log(self,) -> None:
+
+        paths = (
+
+            self.backend.paths.qemu_console_log,
+            self.backend.paths.serial_log,
+            self.backend.paths.bootstrap_log,
+
+        )
+        path = paths[self.log_source]
+
+        try:
+
+            self.log_text = path.read_text(
+
+                encoding="utf-8",
+                errors="replace",
+
+            )[-200_000:]
+
+        except OSError as error:
+
+            self.log_text = f"Log is not available: {error}"
+
+    def _render_logs_modal(self,) -> None:
+
+        if not self._begin_modal("Logs", (980.0, 680.0)):
+
+            return
+
+        sources = ("QEMU", "Serial", "Bootstrap")
+        changed, self.log_source = imgui.combo("Source", self.log_source, sources)
+
+        if changed:
+
+            self._load_log()
+
+        imgui.same_line()
+
+        if imgui.button(f"{fa.ICON_FA_REFRESH}  Refresh"):
+
+            self._load_log()
+
+        imgui.same_line()
+
+        if imgui.button(f"{fa.ICON_FA_COPY}  Copy"):
+
+            imgui.set_clipboard_text(self.log_text)
+            self._toast("Log copied", "success")
+
+        imgui.input_text_multiline(
+
+            "##log-output",
+            self.log_text,
+            (-1.0, -48.0),
+            imgui.InputTextFlags_.read_only,
+
+        )
+
+        if imgui.button("Close", (90.0, 32.0)):
+
+            self._close_modal()
+
+        imgui.end_popup()
+
+    def _render_shell_modal(self,) -> None:
+
+        if not self._begin_modal("HDC Shell", (960.0, 700.0)):
+
+            return
+
+        connected = self.tool_status["hdc"]
+        color = (
+
+            palette(self.dark)["success"]
+            if connected in {"Connected", "Ready"}
+            else palette(self.dark)["warning"]
+            if connected in {"Starting", "Waiting"}
+            else palette(self.dark)["error"]
+
+        )
+        imgui.text_colored(color, f"*  {connected.upper()}")
+        imgui.same_line()
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            f"TARGET  127.0.0.1:{self.status_snapshot.hdc_port}",
+
+        )
+        imgui.same_line(self._right_x(220.0))
+        imgui.text(f"CWD  {self.shell_cwd}")
+        output_height = max(260.0, imgui.get_content_region_avail().y - 112.0)
+        imgui.push_style_color(imgui.Col_.child_bg, (0.025, 0.03, 0.035, 1.0))
+        imgui.push_style_color(imgui.Col_.text, (0.92, 0.94, 0.96, 1.0))
+        imgui.begin_child(
+
+            "##shell-output",
+            (-1.0, output_height),
+            imgui.ChildFlags_.borders,
+            imgui.WindowFlags_.horizontal_scrollbar,
+
+        )
+        imgui.text_unformatted(self.shell_output[-self.MAX_SHELL_OUTPUT:])
+
+        if self.shell_scroll_pending:
+
+            imgui.set_scroll_here_y(1.0)
+            self.shell_scroll_pending = False
+
+        imgui.end_child()
+        imgui.pop_style_color(2)
+        imgui.text_colored(
+
+            palette(self.dark)["success"],
+            f"root@harmony:{self.shell_cwd} #",
+
+        )
+        imgui.same_line()
+        imgui.set_next_item_width(-78.0)
+        imgui.begin_disabled(self.shell_busy)
+        submitted, self.shell_command = imgui.input_text_with_hint(
+
+            "##shell-command",
+            "Enter an HDC shell command",
+            self.shell_command,
+            imgui.InputTextFlags_.enter_returns_true,
+
+        )
+        imgui.same_line()
+        run = self._primary_button("Run", (68.0, 0.0))
+        imgui.end_disabled()
+
+        if run or submitted:
+
+            self._run_shell()
+
+        if imgui.button("Clear"):
+
+            self.shell_output = ""
+
+        imgui.same_line()
+
+        if imgui.button("Copy Output"):
+
+            imgui.set_clipboard_text(self.shell_output)
+            self._toast("Shell output copied", "success")
+
+        imgui.same_line()
+
+        if imgui.button("Close"):
+
+            self._close_modal()
+
+        if self.shell_busy:
+
+            imgui.same_line()
+            imgui.text_colored(palette(self.dark)["muted"], "Running command...")
+
+        imgui.end_popup()
+
+    def _run_shell(self,) -> None:
+
+        command = self.shell_command.strip()
+
+        if not command or self.shell_busy:
+
+            return
+
+        self.shell_command = ""
+
+        if command in {"clear", "reset"}:
+
+            self.shell_output = ""
+
+            return
+
+        if command in {"exit", "logout"}:
+
+            self._close_modal()
+
+            return
+
+        self.shell_output += f"root@harmony:{self.shell_cwd}# {command}\n"
+        self.shell_output = self.shell_output[-self.MAX_SHELL_OUTPUT:]
+        self.shell_scroll_pending = True
+        self.shell_busy = True
+        wrapped = (
+
+            f"cd {shlex.quote(self.shell_cwd)} || exit $?\n"
+            f"{command}\n"
+            "__harmony_gui_status=$?\n"
+            f"printf '\\n{self.CWD_MARKER}%s\\n' \"$PWD\"\n"
+            "exit $__harmony_gui_status"
+
+        )
+        self.backend.shell(
+
+            wrapped,
+            lambda success, output: self.events.put(("shell", (success, output))),
+
+        )
+
+    def _complete_shell(self, success: bool, output: str,) -> None:
+
+        self.shell_busy = False
+        cleaned = self.ANSI_ESCAPE.sub("", output)
+        cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+        cleaned = self.CONTROL_CHARACTERS.sub("", cleaned)
+        visible: list[str] = []
+
+        for line in cleaned.splitlines():
+
+            if line.startswith(self.CWD_MARKER):
+
+                path = line[len(self.CWD_MARKER):].strip()
+
+                if path:
+
+                    self.shell_cwd = path
+
+            else:
+
+                visible.append(line)
+
+        rendered = "\n".join(visible).strip("\n")
+
+        if rendered:
+
+            self.shell_output += f"{rendered}\n\n"
+
+        elif not success:
+
+            self.shell_output += "Command failed\n\n"
+
+        self.shell_output = self.shell_output[-self.MAX_SHELL_OUTPUT:]
+        self.shell_scroll_pending = True
 
     def _render_clear_activity_modal(self,) -> None:
 

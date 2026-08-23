@@ -288,6 +288,10 @@ class EmulatorBackend:
 
         self.run_cli(["browser"], callback)
 
+    def shell(self, command: str, callback: OutputCallback,) -> None:
+
+        self.run_cli(["shell", command], callback)
+
     def start_download(self, record: DownloadRecord, callback: ProgressCallback,) -> None:
         """Transfere uma imagem sem bloquear a thread responsável pela interface."""
 
