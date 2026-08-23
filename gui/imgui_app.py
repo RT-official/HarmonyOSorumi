@@ -122,8 +122,8 @@ class HarmonyEmulatorApp:
         self.root = Path(__file__).resolve().parent.parent
         self.store = GuiStore(self.root)
         self.backend = EmulatorBackend(self.root, self.store)
-        settings = self.store.settings()
-        appearance = str(settings.get("appearance", "System"))
+        self.settings = self.store.settings()
+        appearance = str(self.settings.get("appearance", "System"))
 
         self.dark = appearance in {"Dark", "System"}
         self.page = "Overview"
@@ -178,19 +178,41 @@ class HarmonyEmulatorApp:
         self.activities = self.store.activities()
         self.downloads = self.store.downloads()
         self.image_sets: list[tuple[InstanceRecord, DeviceImages, int]] = []
+        self.image_storage_rows: dict[str, tuple[tuple[str, str], ...]] = {}
+        self.image_errors: dict[str, str] = {}
+        image_paths: list[Path] = []
 
         for instance in self.instances:
 
             try:
 
                 images = load_device_images(Path(instance.config))
-                paths = [Path(value) for value in asdict(images).values()]
+                image_values = asdict(images)
+                paths = [Path(value) for value in image_values.values()]
                 size = self.backend.disk_usage(paths)
                 self.image_sets.append((instance, images, size))
+                image_paths.extend(paths)
+                rows: list[tuple[str, str]] = []
 
-            except (OSError, ValueError):
+                for name, path in zip(image_values, paths):
 
-                continue
+                    try:
+
+                        file_size = format_bytes(path.stat().st_size)
+
+                    except OSError:
+
+                        file_size = "Missing"
+
+                    rows.append((name.upper(), f"{path}  |  {file_size}"))
+
+                self.image_storage_rows[instance.id] = tuple(rows)
+
+            except (OSError, ValueError) as error:
+
+                self.image_errors[instance.id] = str(error)
+
+        self.used_space = self.backend.disk_usage(image_paths)
 
     def run(self,) -> None:
 
@@ -285,13 +307,13 @@ class HarmonyEmulatorApp:
 
                 imgui.set_tooltip(name)
 
-        imgui.set_cursor_pos_y(
-
-            max(imgui.get_cursor_pos_y(), imgui.get_window_height() - 72.0)
-
-        )
-
         if not compact:
+
+            imgui.set_cursor_pos_y(
+
+                max(imgui.get_cursor_pos_y(), imgui.get_window_height() - 72.0)
+
+            )
 
             imgui.text_colored(palette(self.dark)["muted"], f"QEMU  {self.tool_status['qemu']}")
             imgui.text_colored(palette(self.dark)["muted"], f"HDC   {self.tool_status['hdc']}")
@@ -311,7 +333,11 @@ class HarmonyEmulatorApp:
         imgui.separator()
         imgui.begin_child("##content", (0.0, 0.0), 0)
 
-        if self.detail_instance_id:
+        if self.search.strip():
+
+            self._render_search_results()
+
+        elif self.detail_instance_id:
 
             self._render_instance_detail()
 
@@ -423,24 +449,35 @@ class HarmonyEmulatorApp:
 
             imgui.push_font(self.font_bold, 16.0)
 
-        title = "Instance Details" if self.detail_instance_id else self.page
+        title = (
+
+            "Search"
+            if self.search.strip()
+            else "Instance Details"
+            if self.detail_instance_id
+            else self.page
+
+        )
         imgui.text(title)
 
         if self.font_bold is not None:
 
             imgui.pop_font()
 
-        imgui.same_line(132.0)
-        remaining_width = imgui.get_content_region_avail().x
-        search_width = max(160.0, min(360.0, remaining_width - 184.0))
-        imgui.set_next_item_width(search_width)
-        _, self.search = imgui.input_text_with_hint(
+        if imgui.get_window_width() >= 400.0:
 
-            "##global-search",
-            "Search resources...",
-            self.search,
+            imgui.same_line(132.0)
+            remaining_width = imgui.get_content_region_avail().x
+            search_width = max(80.0, min(360.0, remaining_width - 184.0))
+            imgui.set_next_item_width(search_width)
+            _, self.search = imgui.input_text_with_hint(
 
-        )
+                "##global-search",
+                "Search resources...",
+                self.search,
+
+            )
+
         imgui.same_line(self._right_x(152.0))
 
         if self._icon_button("\uf021", "Refresh", "refresh"):
@@ -479,9 +516,8 @@ class HarmonyEmulatorApp:
 
             self.dark = not self.dark
             apply_theme(self.dark)
-            settings = self.store.settings()
-            settings["appearance"] = "Dark" if self.dark else "Light"
-            self.store.save_settings(settings)
+            self.settings["appearance"] = "Dark" if self.dark else "Light"
+            self.store.save_settings(self.settings)
 
         imgui.end_child()
 
@@ -510,21 +546,13 @@ class HarmonyEmulatorApp:
             for download in self.downloads
 
         )
-        image_paths = [
-
-            Path(value)
-            for _instance, images, _size in self.image_sets
-            for value in asdict(images).values()
-
-        ]
-        used_space = self.backend.disk_usage(image_paths)
         values = (
 
             ("Total instances", str(len(self.instances)), ""),
             ("Running", "1" if self.status_snapshot.running else "0", ""),
             ("Configured", str(len(self.image_sets)), "image sets"),
             ("Active downloads", str(active_downloads), ""),
-            ("Used space", format_bytes(used_space), ""),
+            ("Used space", format_bytes(self.used_space), ""),
             ("Accelerator", self.tool_status["accelerator"], ""),
 
         )
@@ -1012,29 +1040,49 @@ class HarmonyEmulatorApp:
 
             return
 
-        for record in self.downloads:
+        clipper = imgui.ListClipper()
+        clipper.begin(len(self.downloads), 117.0)
 
-            imgui.push_id(record.id)
-            imgui.begin_child("download-card", (0.0, 110.0), imgui.ChildFlags_.borders)
-            imgui.text(record.name)
-            imgui.same_line(self._right_x(100.0))
-            self._status_text(record.status)
-            imgui.text_colored(palette(self.dark)["muted"], record.destination)
-            imgui.progress_bar(record.progress, (-1.0, 16.0), f"{record.progress * 100:.0f}%")
-            detail = record.error or (
+        while clipper.step():
 
-                f"{format_bytes(record.downloaded)} / "
-                f"{format_bytes(record.total) if record.total else 'Unknown'}"
+            for index in range(clipper.display_start, clipper.display_end):
 
-            )
-            imgui.text_colored(
+                record = self.downloads[index]
+                imgui.push_id(record.id)
+                imgui.begin_child("download-card", (0.0, 110.0), imgui.ChildFlags_.borders)
+                imgui.text(record.name)
+                imgui.same_line(self._right_x(100.0))
+                self._status_text(record.status)
+                imgui.text_colored(palette(self.dark)["muted"], record.destination)
+                imgui.progress_bar(
 
-                palette(self.dark)["error"] if record.error else palette(self.dark)["muted"],
-                detail,
+                    record.progress,
+                    (-1.0, 16.0),
+                    f"{record.progress * 100:.0f}%",
 
-            )
-            imgui.end_child()
-            imgui.pop_id()
+                )
+                detail = record.error or (
+
+                    f"{format_bytes(record.downloaded)} / "
+                    f"{format_bytes(record.total) if record.total else 'Unknown'}"
+
+                )
+                imgui.text_colored(
+
+                    (
+
+                        palette(self.dark)["error"]
+                        if record.error
+                        else palette(self.dark)["muted"]
+
+                    ),
+                    detail,
+
+                )
+                imgui.end_child()
+                imgui.pop_id()
+
+        clipper.end()
 
     def _render_activity(self,) -> None:
 
@@ -1174,7 +1222,7 @@ class HarmonyEmulatorApp:
 
     def _render_settings(self,) -> None:
 
-        settings = self.store.settings()
+        settings = self.settings
         imgui.begin_child("appearance-settings", (0.0, 86.0), imgui.ChildFlags_.borders)
         self._section_header("Appearance")
         choices = ("Light", "Dark")
@@ -1304,8 +1352,7 @@ class HarmonyEmulatorApp:
 
             return
 
-        settings = self.store.settings()
-        settings.update(
+        self.settings.update(
 
             {
 
@@ -1318,7 +1365,7 @@ class HarmonyEmulatorApp:
             }
 
         )
-        self.store.save_settings(settings)
+        self.store.save_settings(self.settings)
         self._toast("Settings saved", "success")
 
     def _render_about(self,) -> None:
@@ -1364,6 +1411,244 @@ class HarmonyEmulatorApp:
             self._key_value_table("about-environment", tuple(self.diagnostics.items()))
 
         imgui.end_child()
+
+    def _render_search_results(self,) -> None:
+
+        needle = self.search.casefold().strip()
+        instances = [
+
+            instance
+            for instance in self.instances
+            if needle
+            in (
+
+                f"{instance.name} {instance.version} "
+                f"{instance.architecture} {instance.config}"
+
+            ).casefold()
+
+        ]
+        image_sets = [
+
+            (instance, images)
+            for instance, images, _size in self.image_sets
+            if needle
+            in (
+
+                f"{instance.name} {instance.version} "
+                + " ".join(str(path) for path in asdict(images).values())
+
+            ).casefold()
+
+        ]
+        downloads = [
+
+            download
+            for download in self.downloads
+            if needle
+            in (
+
+                f"{download.name} {download.url} "
+                f"{download.destination} {download.status}"
+
+            ).casefold()
+
+        ]
+        activities = [
+
+            activity
+            for activity in self.activities
+            if needle
+            in f"{activity.level} {activity.title} {activity.detail}".casefold()
+
+        ][:100]
+        tools = [
+
+            tool
+            for tool in RESEARCH_TOOLS
+            if needle in f"{tool.title} {tool.category} {tool.description}".casefold()
+
+        ]
+        sections = [
+
+            name
+            for name, _icon in self.NAVIGATION
+            if needle in name.casefold()
+
+        ]
+        total = (
+
+            len(instances)
+            + len(image_sets)
+            + len(downloads)
+            + len(activities)
+            + len(tools)
+            + len(sections)
+
+        )
+        imgui.text(f'Results for "{self.search}"')
+        imgui.same_line()
+        imgui.text_colored(palette(self.dark)["muted"], f"{total} results")
+        imgui.separator()
+
+        if not total:
+
+            self._empty_state(
+
+                "No matching resources",
+                "Try an instance name, version, path, activity or section.",
+
+            )
+
+            return
+
+        if instances and imgui.collapsing_header(
+
+            "Instances",
+            imgui.TreeNodeFlags_.default_open,
+
+        ):
+
+            for instance in instances:
+
+                if imgui.selectable(
+
+                    f"{instance.name}##search-instance-{instance.id}",
+                    False,
+
+                )[0]:
+
+                    self.search = ""
+                    self.detail_instance_id = instance.id
+
+                self._render_search_metadata(
+
+                    f"{instance.version}  |  {instance.architecture}"
+
+                )
+
+        if image_sets and imgui.collapsing_header(
+
+            "Image Sets",
+            imgui.TreeNodeFlags_.default_open,
+
+        ):
+
+            for instance, images in image_sets:
+
+                if imgui.selectable(
+
+                    f"{instance.name}##search-images-{instance.id}",
+                    False,
+
+                )[0]:
+
+                    self.search = ""
+                    self.page = "Images"
+
+                self._render_search_metadata(Path(images.system).name)
+
+        if downloads and imgui.collapsing_header(
+
+            "Downloads",
+            imgui.TreeNodeFlags_.default_open,
+
+        ):
+
+            for download in downloads:
+
+                if imgui.selectable(
+
+                    f"{download.name}##search-download-{download.id}",
+                    False,
+
+                )[0]:
+
+                    self.search = ""
+                    self.page = "Downloads"
+
+                self._render_search_metadata(download.status, status=True)
+
+        if activities and imgui.collapsing_header(
+
+            "Activity",
+            imgui.TreeNodeFlags_.default_open,
+
+        ):
+
+            for index, activity in enumerate(activities):
+
+                if imgui.selectable(
+
+                    f"{activity.title}##search-activity-{index}",
+                    False,
+
+                )[0]:
+
+                    self.search = ""
+                    self.page = "Activity"
+
+                self._render_search_metadata(timestamp(activity.timestamp))
+
+        if tools and imgui.collapsing_header(
+
+            "Research",
+            imgui.TreeNodeFlags_.default_open,
+
+        ):
+
+            for tool in tools:
+
+                if imgui.selectable(
+
+                    f"{tool.title}##search-tool-{tool.key}",
+                    False,
+
+                )[0]:
+
+                    self.search = ""
+                    self.page = "Research"
+                    self.research_category = tool.category
+
+                self._render_search_metadata(tool.category)
+
+        if sections and imgui.collapsing_header(
+
+            "Sections",
+            imgui.TreeNodeFlags_.default_open,
+
+        ):
+
+            for name in sections:
+
+                if imgui.selectable(f"{name}##search-section", False)[0]:
+
+                    self.search = ""
+                    self.page = name
+
+    def _render_search_metadata(self, value: str, status: bool = False,) -> None:
+
+        wide = imgui.get_window_width() >= 620.0
+
+        if wide:
+
+            imgui.same_line(340.0)
+
+        else:
+
+            imgui.indent(16.0)
+
+        if status:
+
+            self._status_text(value)
+
+        else:
+
+            imgui.text_colored(palette(self.dark)["muted"], value)
+
+        if not wide:
+
+            imgui.unindent(16.0)
 
     def _render_instance_detail(self,) -> None:
 
@@ -1449,30 +1734,20 @@ class HarmonyEmulatorApp:
 
             if visible:
 
-                try:
+                rows = self.image_storage_rows.get(instance.id)
 
-                    images = load_device_images(Path(instance.config))
-                    rows: list[tuple[str, str]] = []
-
-                    for name, value in asdict(images).items():
-
-                        path = Path(value)
-
-                        try:
-
-                            size = format_bytes(path.stat().st_size)
-
-                        except OSError:
-
-                            size = "Missing"
-
-                        rows.append((name.upper(), f"{path}  |  {size}"))
+                if rows is not None:
 
                     self._key_value_table("storage-table", rows)
 
-                except ValueError as error:
+                else:
 
-                    imgui.text_colored(palette(self.dark)["error"], str(error))
+                    imgui.text_colored(
+
+                        palette(self.dark)["error"],
+                        self.image_errors.get(instance.id, "Storage metadata is unavailable"),
+
+                    )
 
                 imgui.end_tab_item()
 
@@ -1924,7 +2199,16 @@ class HarmonyEmulatorApp:
 
     def _begin_modal(self, name: str, size: tuple[float, float],) -> bool:
 
-        imgui.set_next_window_size(size, imgui.Cond_.appearing)
+        viewport = imgui.get_main_viewport()
+        available_width = max(1.0, viewport.work_size.x - 32.0)
+        available_height = max(1.0, viewport.work_size.y - 32.0)
+        modal_size = (
+
+            min(size[0], available_width),
+            min(size[1], available_height),
+
+        )
+        imgui.set_next_window_size(modal_size, imgui.Cond_.appearing)
         visible, opened = imgui.begin_popup_modal(
 
             name,
@@ -1941,7 +2225,7 @@ class HarmonyEmulatorApp:
 
     def _open_instance_modal(self, instance: InstanceRecord | None,) -> None:
 
-        settings = self.store.settings()
+        settings = self.settings
         existing: DeviceImages | None = None
 
         if instance is not None:
@@ -2257,7 +2541,7 @@ class HarmonyEmulatorApp:
 
         destination = (
 
-            Path(str(self.store.settings()["downloads_directory"]))
+            Path(str(self.settings["downloads_directory"]))
             / "harmonyos-image.zip"
 
         )
@@ -2700,7 +2984,15 @@ class HarmonyEmulatorApp:
         active = self._is_active(instance)
         imgui.text(spec.title)
         imgui.text_colored(palette(self.dark)["muted"], spec.description)
-        imgui.begin_child("research-summary", (0.0, 70.0), imgui.ChildFlags_.borders)
+        summary_columns = 2 if imgui.get_content_region_avail().x < 820.0 else 4
+        summary_height = 120.0 if summary_columns == 2 else 70.0
+        imgui.begin_child(
+
+            "research-summary",
+            (0.0, summary_height),
+            imgui.ChildFlags_.borders,
+
+        )
         values = (
 
             ("INSTANCE", instance.name),
@@ -2709,21 +3001,37 @@ class HarmonyEmulatorApp:
             ("DATA SOURCE", "Mock provider"),
 
         )
-        width = max(160.0, imgui.get_content_region_avail().x / len(values))
+        if imgui.begin_table("research-summary-values", summary_columns):
 
-        for index, (label, value) in enumerate(values):
+            for index, (label, value) in enumerate(values):
 
-            imgui.begin_group()
-            imgui.text_colored(palette(self.dark)["muted"], label)
-            imgui.text(value)
-            imgui.end_group()
+                if index % summary_columns == 0:
 
-            if index < len(values) - 1:
+                    imgui.table_next_row()
 
-                imgui.same_line((index + 1) * width)
+                imgui.table_set_column_index(index % summary_columns)
+                imgui.text_colored(palette(self.dark)["muted"], label)
+                imgui.text(value)
+
+            imgui.end_table()
 
         imgui.end_child()
-        filter_width = max(260.0, imgui.get_content_region_avail().x * 0.52)
+        control_width = imgui.get_content_region_avail().x
+        compact_controls = control_width < 820.0
+        filter_width = (
+
+            max(180.0, control_width * 0.56)
+            if compact_controls
+            else max(260.0, control_width * 0.52)
+
+        )
+        option_width = (
+
+            max(150.0, control_width - filter_width - 12.0)
+            if compact_controls
+            else 220.0
+
+        )
         imgui.begin_group()
         imgui.text_colored(palette(self.dark)["muted"], spec.filter_label.upper())
         imgui.set_next_item_width(filter_width)
@@ -2738,7 +3046,7 @@ class HarmonyEmulatorApp:
         imgui.same_line()
         imgui.begin_group()
         imgui.text_colored(palette(self.dark)["muted"], spec.option_label.upper())
-        imgui.set_next_item_width(220.0)
+        imgui.set_next_item_width(option_width)
         _, self.research_option = imgui.combo(
 
             "##research-option",
@@ -2747,11 +3055,19 @@ class HarmonyEmulatorApp:
 
         )
         imgui.end_group()
-        imgui.same_line()
+
+        if compact_controls:
+
+            imgui.set_cursor_pos_x(self._right_x(126.0))
+
+        else:
+
+            imgui.same_line()
+
         imgui.begin_disabled()
         self._primary_button(spec.action, (126.0, 0.0))
         imgui.end_disabled()
-        table_height = max(240.0, imgui.get_content_region_avail().y - 88.0)
+        table_height = max(140.0, imgui.get_content_region_avail().y - 88.0)
 
         if imgui.begin_table(
 
