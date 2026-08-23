@@ -281,3 +281,29 @@ class EmulatorBackend:
     def open_browser(self, callback: OutputCallback,) -> None:
 
         self.run_cli(["browser"], callback)
+
+    @staticmethod
+    def disk_usage(paths: list[Path],) -> int:
+        """Soma arquivos únicos para não contar uma mesma imagem mais de uma vez."""
+
+        total = 0
+        resolved_paths: set[Path] = set()
+
+        for path in paths:
+
+            try:
+
+                resolved = path.resolve()
+
+                if resolved in resolved_paths or not resolved.is_file():
+
+                    continue
+
+                total += resolved.stat().st_size
+                resolved_paths.add(resolved)
+
+            except OSError:
+
+                continue
+
+        return total

@@ -117,6 +117,7 @@ class HarmonyEmulatorApp:
         self.detail_instance_id = ""
         self.search = ""
         self.instance_filter = ""
+        self.images_tab = "Installed"
         self.events: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
         self.status_snapshot = RuntimeSnapshot(False)
         self.tool_status = {
@@ -148,6 +149,20 @@ class HarmonyEmulatorApp:
         self.instances = self.store.instances()
         self.activities = self.store.activities()
         self.downloads = self.store.downloads()
+        self.image_sets: list[tuple[InstanceRecord, DeviceImages, int]] = []
+
+        for instance in self.instances:
+
+            try:
+
+                images = load_device_images(Path(instance.config))
+                paths = [Path(value) for value in asdict(images).values()]
+                size = self.backend.disk_usage(paths)
+                self.image_sets.append((instance, images, size))
+
+            except (OSError, ValueError):
+
+                continue
 
     def run(self,) -> None:
 
@@ -279,6 +294,10 @@ class HarmonyEmulatorApp:
         elif self.page == "Instances":
 
             self._render_instances()
+
+        elif self.page == "Images":
+
+            self._render_images()
 
         else:
 
@@ -417,20 +436,27 @@ class HarmonyEmulatorApp:
 
             self.page = "Instances"
 
-        configured = sum(Path(instance.config).is_file() for instance in self.instances)
         active_downloads = sum(
 
             download.status in {"Queued", "Downloading"}
             for download in self.downloads
 
         )
+        image_paths = [
+
+            Path(value)
+            for _instance, images, _size in self.image_sets
+            for value in asdict(images).values()
+
+        ]
+        used_space = self.backend.disk_usage(image_paths)
         values = (
 
             ("Total instances", str(len(self.instances)), ""),
             ("Running", "1" if self.status_snapshot.running else "0", ""),
-            ("Configured", str(configured), "devices"),
+            ("Configured", str(len(self.image_sets)), "image sets"),
             ("Active downloads", str(active_downloads), ""),
-            ("Activity", str(len(self.activities)), "events"),
+            ("Used space", format_bytes(used_space), ""),
             ("Accelerator", self.tool_status["accelerator"], ""),
 
         )
@@ -750,6 +776,104 @@ class HarmonyEmulatorApp:
                 imgui.pop_id()
 
             imgui.end_table()
+
+    def _render_images(self,) -> None:
+
+        if imgui.begin_tab_bar("image-tabs"):
+
+            for name in ("Installed", "Available"):
+
+                visible, _ = imgui.begin_tab_item(name)
+
+                if visible:
+
+                    self.images_tab = name
+                    imgui.end_tab_item()
+
+            imgui.end_tab_bar()
+
+        imgui.same_line(self._right_x(150.0))
+
+        if self._primary_button(f"{fa.ICON_FA_PLUS}  Import Image Set"):
+
+            self._open_instance_modal(None)
+
+        if self.images_tab == "Available":
+
+            self._empty_state(
+
+                "No image catalog configured",
+                "Add a direct download or import files already present on this host.",
+
+            )
+
+            if imgui.button("Open Downloads"):
+
+                self.page = "Downloads"
+
+            return
+
+        if not self.image_sets:
+
+            self._empty_state(
+
+                "No installed image sets",
+                "Import the kernel, ramdisk and QCOW2 partitions used by HarmonyOS.",
+
+            )
+
+            return
+
+        for instance, images, size in self.image_sets:
+
+            imgui.push_id(f"image-{instance.id}")
+            imgui.begin_child(
+
+                "card",
+                (0.0, 200.0),
+                imgui.ChildFlags_.borders,
+                imgui.WindowFlags_.no_scrollbar | imgui.WindowFlags_.no_scroll_with_mouse,
+
+            )
+            imgui.text(instance.version)
+            imgui.same_line()
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                f"{instance.architecture}  |  {format_bytes(size)}",
+
+            )
+            imgui.same_line(self._right_x(76.0))
+
+            if imgui.button("Verify"):
+
+                self._validate_instance(instance)
+
+            imgui.separator()
+
+            if imgui.begin_table(
+
+                "components",
+                4,
+                imgui.TableFlags_.sizing_stretch_same,
+
+            ):
+
+                for name, path_value in asdict(images).items():
+
+                    imgui.table_next_column()
+                    imgui.text(name.replace("_", " ").upper())
+                    imgui.text_colored(
+
+                        palette(self.dark)["muted"],
+                        Path(path_value).name,
+
+                    )
+
+                imgui.end_table()
+
+            imgui.end_child()
+            imgui.pop_id()
 
     def _render_instance_detail(self,) -> None:
 
