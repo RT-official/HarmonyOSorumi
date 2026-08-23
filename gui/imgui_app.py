@@ -1,17 +1,35 @@
 from __future__ import annotations
 
 import queue
+import shutil
 import threading
 import time
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 from imgui_bundle import ImVec2, ImVec4, hello_imgui, icons_fontawesome_4 as fa, imgui, immapp
+from imgui_bundle import portable_file_dialogs as pfd
 
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.imgui_theme import apply_theme, palette
-from gui.store import GuiStore
+from gui.store import GuiStore, InstanceRecord, instance_identifier
+from harmony.config import load_device_images, write_device_config
+from harmony.device import DeviceImages
+
+
+TABLE_FLAGS = (
+
+    imgui.TableFlags_.borders_inner_h
+    | imgui.TableFlags_.borders_outer
+    | imgui.TableFlags_.row_bg
+    | imgui.TableFlags_.resizable
+    | imgui.TableFlags_.scroll_x
+    | imgui.TableFlags_.scroll_y
+    | imgui.TableFlags_.sizing_stretch_prop
+
+)
 
 
 def format_bytes(value: int,) -> str:
@@ -52,6 +70,13 @@ def timestamp(value: str,) -> str:
         return value
 
 
+def one_line(value: str, limit: int = 160,) -> str:
+
+    normalized = " ".join(str(value).split())
+
+    return normalized if len(normalized) <= limit else f"{normalized[:limit - 3]}..."
+
+
 class HarmonyEmulatorApp:
     """Mantém a janela principal e a navegação do gerenciador."""
 
@@ -67,6 +92,17 @@ class HarmonyEmulatorApp:
         ("About", fa.ICON_FA_INFO_CIRCLE),
 
     )
+    IMAGE_FIELDS = (
+
+        ("kernel", "Kernel / bzImage"),
+        ("ramdisk", "Ramdisk"),
+        ("system", "System QCOW2"),
+        ("vendor", "Vendor QCOW2"),
+        ("sys_prod", "SysProd QCOW2"),
+        ("userdata", "Userdata QCOW2"),
+        ("cache", "Cache QCOW2"),
+
+    )
 
     def __init__(self,) -> None:
 
@@ -78,7 +114,9 @@ class HarmonyEmulatorApp:
 
         self.dark = appearance in {"Dark", "System"}
         self.page = "Overview"
+        self.detail_instance_id = ""
         self.search = ""
+        self.instance_filter = ""
         self.events: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
         self.status_snapshot = RuntimeSnapshot(False)
         self.tool_status = {
@@ -90,6 +128,15 @@ class HarmonyEmulatorApp:
         }
         self.status_busy = False
         self.last_status_request = 0.0
+        self.toasts: list[tuple[float, str, str]] = []
+        self.modal_name: str | None = None
+        self.modal_payload: Any = None
+        self.modal_pending = False
+        self.modal_error = ""
+        self.instance_form: dict[str, Any] = {}
+        self.instance_tab = "Identity"
+        self.file_dialog: Any = None
+        self.file_dialog_target: str | None = None
         self.font_regular: Any = None
         self.font_bold: Any = None
 
@@ -155,8 +202,11 @@ class HarmonyEmulatorApp:
     def render(self,) -> None:
 
         self._drain_events()
+        self._poll_file_dialog()
         self._request_status()
         self._render_shell()
+        self._render_modals()
+        self._render_toasts()
 
     def _render_shell(self,) -> None:
 
@@ -180,9 +230,12 @@ class HarmonyEmulatorApp:
 
             label = icon_value if compact else f"{icon_value}  {name}"
 
-            if self._nav_button(label, self.page == name, sidebar_width - 16.0, name):
+            selected = self.page == name and not self.detail_instance_id
+
+            if self._nav_button(label, selected, sidebar_width - 16.0, name):
 
                 self.page = name
+                self.detail_instance_id = ""
                 self.search = ""
 
             if compact and imgui.is_item_hovered():
@@ -215,9 +268,17 @@ class HarmonyEmulatorApp:
         imgui.separator()
         imgui.begin_child("##content", (0.0, 0.0), 0)
 
-        if self.page == "Overview":
+        if self.detail_instance_id:
+
+            self._render_instance_detail()
+
+        elif self.page == "Overview":
 
             self._render_overview()
+
+        elif self.page == "Instances":
+
+            self._render_instances()
 
         else:
 
@@ -295,7 +356,8 @@ class HarmonyEmulatorApp:
 
             imgui.push_font(self.font_bold, 16.0)
 
-        imgui.text(self.page)
+        title = "Instance Details" if self.detail_instance_id else self.page
+        imgui.text(title)
 
         if self.font_bold is not None:
 
@@ -529,6 +591,313 @@ class HarmonyEmulatorApp:
 
         imgui.end_child()
 
+    def _render_instances(self,) -> None:
+
+        if self._primary_button(f"{fa.ICON_FA_PLUS}  New Instance"):
+
+            self._open_instance_modal(None)
+
+        imgui.same_line()
+
+        if imgui.button(f"{fa.ICON_FA_STOP}  Stop Running"):
+
+            self._stop_runtime()
+
+        imgui.same_line()
+        imgui.set_next_item_width(max(220.0, imgui.get_content_region_avail().x))
+        _, self.instance_filter = imgui.input_text_with_hint(
+
+            "##instance-filter",
+            "Filter instances...",
+            self.instance_filter,
+
+        )
+        needle = self.instance_filter.casefold().strip()
+        records = [
+
+            instance
+            for instance in self.instances
+            if not needle
+            or needle
+            in f"{instance.name} {instance.version} {instance.architecture}".casefold()
+
+        ]
+
+        if not records:
+
+            self._empty_state(
+
+                "No matching instances",
+                "Create a device or change the current filter.",
+
+            )
+
+            return
+
+        if imgui.begin_table("instances-table", 9, TABLE_FLAGS, (0.0, -1.0)):
+
+            columns = (
+
+                ("NAME", 2.2),
+                ("STATE", 0.8),
+                ("VERSION", 1.3),
+                ("ARCH", 0.8),
+                ("RESOLUTION", 0.9),
+                ("CPUS", 0.5),
+                ("RAM", 0.8),
+                ("ACCEL", 0.7),
+
+            )
+
+            for label, width in columns:
+
+                imgui.table_setup_column(
+
+                    label,
+                    imgui.TableColumnFlags_.width_stretch,
+                    width,
+
+                )
+
+            imgui.table_setup_column(
+
+                "ACTIONS",
+                imgui.TableColumnFlags_.width_fixed,
+                208.0,
+
+            )
+            imgui.table_headers_row()
+
+            for instance in records:
+
+                active = self._is_active(instance)
+                imgui.push_id(instance.id)
+                imgui.table_next_row(0, 42.0)
+                imgui.table_next_column()
+
+                if imgui.selectable(
+
+                    instance.name,
+                    False,
+                    imgui.SelectableFlags_.span_all_columns,
+                    ImVec2(0.0, 30.0),
+
+                )[0]:
+
+                    self.detail_instance_id = instance.id
+
+                values = (
+
+                    "Running" if active else "Stopped",
+                    instance.version,
+                    instance.architecture,
+                    instance.resolution,
+                    str(instance.cpus),
+                    format_bytes(instance.memory_mib * 1024 * 1024),
+                    instance.accelerator,
+
+                )
+
+                for index, value in enumerate(values):
+
+                    imgui.table_next_column()
+                    imgui.align_text_to_frame_padding()
+
+                    if index == 0:
+
+                        self._status_text(value)
+
+                    else:
+
+                        imgui.text(value)
+
+                imgui.table_next_column()
+
+                if self._icon_button(
+
+                    fa.ICON_FA_STOP if active else fa.ICON_FA_PLAY,
+                    "Stop" if active else "Start",
+                    "run",
+
+                ):
+
+                    self._stop_runtime() if active else self._start_instance(instance)
+
+                imgui.same_line()
+
+                if self._icon_button("\uf040", "Edit", "edit"):
+
+                    self._open_instance_modal(instance)
+
+                imgui.same_line()
+
+                if self._icon_button(fa.ICON_FA_COPY, "Clone", "clone"):
+
+                    self._clone_instance(instance)
+
+                imgui.same_line()
+
+                if self._icon_button("\uf08e", "Open details", "open"):
+
+                    self.detail_instance_id = instance.id
+
+                imgui.same_line()
+
+                if self._icon_button(fa.ICON_FA_TRASH, "Delete", "delete"):
+
+                    self._open_modal("Delete Instance", instance)
+
+                imgui.pop_id()
+
+            imgui.end_table()
+
+    def _render_instance_detail(self,) -> None:
+
+        instance = next(
+
+            (
+
+                current
+                for current in self.instances
+                if current.id == self.detail_instance_id
+
+            ),
+            None,
+
+        )
+
+        if instance is None:
+
+            self.detail_instance_id = ""
+
+            return
+
+        active = self._is_active(instance)
+
+        if imgui.button(f"{fa.ICON_FA_ARROW_LEFT}  Back"):
+
+            self.detail_instance_id = ""
+            self.page = "Instances"
+
+        imgui.same_line()
+        imgui.text(instance.name)
+        imgui.same_line()
+        self._status_text("Running" if active else "Stopped")
+        imgui.same_line(self._right_x(228.0))
+
+        if imgui.button(f"{fa.ICON_FA_PENCIL_ALT}  Edit"):
+
+            self._open_instance_modal(instance)
+
+        imgui.same_line()
+
+        action = fa.ICON_FA_STOP if active else fa.ICON_FA_PLAY
+        label = "Stop" if active else "Start"
+
+        if self._primary_button(f"{action}  {label}"):
+
+            self._stop_runtime() if active else self._start_instance(instance)
+
+        if imgui.begin_tab_bar("instance-detail-tabs"):
+
+            visible, _ = imgui.begin_tab_item("Summary")
+
+            if visible:
+
+                details = (
+
+                    ("Version", instance.version),
+                    ("Architecture", instance.architecture),
+                    ("Resolution", instance.resolution),
+                    ("Virtual CPUs", str(instance.cpus)),
+                    ("Memory", format_bytes(instance.memory_mib * 1024 * 1024)),
+                    ("Accelerator", instance.accelerator),
+                    ("Configuration", instance.config),
+                    ("Last run", timestamp(instance.last_run)),
+
+                )
+                self._key_value_table("summary-table", details)
+                imgui.end_tab_item()
+
+            visible, _ = imgui.begin_tab_item("Storage")
+
+            if visible:
+
+                try:
+
+                    images = load_device_images(Path(instance.config))
+                    rows: list[tuple[str, str]] = []
+
+                    for name, value in asdict(images).items():
+
+                        path = Path(value)
+
+                        try:
+
+                            size = format_bytes(path.stat().st_size)
+
+                        except OSError:
+
+                            size = "Missing"
+
+                        rows.append((name.upper(), f"{path}  |  {size}"))
+
+                    self._key_value_table("storage-table", rows)
+
+                except ValueError as error:
+
+                    imgui.text_colored(palette(self.dark)["error"], str(error))
+
+                imgui.end_tab_item()
+
+            visible, _ = imgui.begin_tab_item("Network")
+
+            if visible:
+
+                self._key_value_table(
+
+                    "network-table",
+                    (
+
+                        ("Backend", "QEMU user networking (SLIRP)"),
+                        ("Adapter", "Intel e1000"),
+                        ("Guest address", "10.0.2.15 after DHCP"),
+                        ("HDC endpoint", f"127.0.0.1:{instance.hdc_port}"),
+                        ("Connectivity", "Active" if active else "Stopped"),
+
+                    ),
+
+                )
+                imgui.end_tab_item()
+
+            imgui.end_tab_bar()
+
+    @staticmethod
+    def _key_value_table(identifier: str, rows: Any,) -> None:
+
+        flags = imgui.TableFlags_.row_bg | imgui.TableFlags_.borders_inner_h
+
+        if imgui.begin_table(identifier, 2, flags):
+
+            imgui.table_setup_column(
+
+                "KEY",
+                imgui.TableColumnFlags_.width_fixed,
+                160.0,
+
+            )
+            imgui.table_setup_column("VALUE", imgui.TableColumnFlags_.width_stretch)
+
+            for label, value in rows:
+
+                imgui.table_next_row()
+                imgui.table_next_column()
+                imgui.text(str(label))
+                imgui.table_next_column()
+                imgui.text_wrapped(str(value))
+
+            imgui.end_table()
+
     def _render_placeholder(self,) -> None:
 
         imgui.spacing()
@@ -676,6 +1045,598 @@ class HarmonyEmulatorApp:
             if event == "status":
 
                 self.status_snapshot, self.tool_status = payload
+
+            elif event == "command":
+
+                label, success, output = payload
+                self._reload_data()
+                self._request_status(force=True)
+                message = output or f"{label} completed"
+                self._toast(message, "success" if success else "error", 7.0)
+
+    def _run_backend(
+
+        self,
+        label: str,
+        operation: Callable[[Callable[[bool, str], None]], None],
+
+    ) -> None:
+
+        self._toast(f"{label}...", "info")
+        operation(
+
+            lambda success, output: self.events.put(
+
+                ("command", (label, success, output))
+
+            )
+
+        )
+
+    def _start_instance(self, instance: InstanceRecord,) -> None:
+
+        self._run_backend(
+
+            f"Starting {instance.name}",
+            lambda callback: self.backend.start(instance, callback),
+
+        )
+
+    def _stop_runtime(self,) -> None:
+
+        self._run_backend("Stopping instance", self.backend.stop)
+
+    def _validate_instance(self, instance: InstanceRecord,) -> None:
+
+        self._run_backend(
+
+            f"Validating {instance.name}",
+            lambda callback: self.backend.validate(instance, callback),
+
+        )
+
+    def _clone_instance(self, instance: InstanceRecord,) -> None:
+
+        try:
+
+            source = Path(instance.config)
+            directory = self.store.data_directory / "instances" / f"{instance.id}-copy"
+            suffix = 2
+
+            while directory.exists():
+
+                directory = (
+
+                    self.store.data_directory
+                    / "instances"
+                    / f"{instance.id}-copy-{suffix}"
+
+                )
+                suffix += 1
+
+            directory.mkdir(parents=True)
+            config = directory / "device.json"
+            shutil.copyfile(source, config)
+            hdc_port = instance.hdc_port + 1 if instance.hdc_port < 65535 else instance.hdc_port
+            clone = self.store.create_instance(
+
+                f"{instance.name} Copy",
+                config,
+                version=instance.version,
+                architecture=instance.architecture,
+                resolution=instance.resolution,
+                cpus=instance.cpus,
+                memory_mib=instance.memory_mib,
+                accelerator=instance.accelerator,
+                disk_size=instance.disk_size,
+                hdc_port=hdc_port,
+
+            )
+            self.store.add_activity("success", "Instance cloned", clone.name, clone.id)
+            self._reload_data()
+            self._toast(f"Created {clone.name}", "success")
+
+        except OSError as error:
+
+            self._toast(f"Unable to clone instance: {error}", "error")
+
+    def _toast(self, message: str, level: str = "info", duration: float = 4.0,) -> None:
+
+        self.toasts.append(
+
+            (time.monotonic() + duration, level, one_line(message, 420))
+
+        )
+        self.toasts = self.toasts[-5:]
+
+    def _render_toasts(self,) -> None:
+
+        now = time.monotonic()
+        self.toasts = [toast for toast in self.toasts if toast[0] > now]
+
+        if not self.toasts:
+
+            return
+
+        viewport = imgui.get_main_viewport()
+        imgui.set_next_window_pos(
+
+            (
+
+                viewport.work_pos.x + viewport.work_size.x - 18.0,
+                viewport.work_pos.y + 58.0,
+
+            ),
+            imgui.Cond_.always,
+            (1.0, 0.0),
+
+        )
+        imgui.set_next_window_bg_alpha(0.96)
+        flags = (
+
+            imgui.WindowFlags_.no_decoration
+            | imgui.WindowFlags_.always_auto_resize
+            | imgui.WindowFlags_.no_saved_settings
+            | imgui.WindowFlags_.no_focus_on_appearing
+            | imgui.WindowFlags_.no_nav
+
+        )
+        visible, _ = imgui.begin("##notifications", None, flags)
+
+        if visible:
+
+            for _expiration, level, message in self.toasts:
+
+                color = (
+
+                    palette(self.dark)["success"]
+                    if level == "success"
+                    else palette(self.dark)["error"]
+                    if level == "error"
+                    else palette(self.dark)["info"]
+
+                )
+                imgui.text_colored(color, "*")
+                imgui.same_line()
+                imgui.text_wrapped(message)
+
+        imgui.end()
+
+    def _open_modal(self, name: str, payload: Any = None,) -> None:
+
+        self.modal_name = name
+        self.modal_payload = payload
+        self.modal_pending = True
+        self.modal_error = ""
+
+    def _close_modal(self,) -> None:
+
+        imgui.close_current_popup()
+        self.modal_name = None
+        self.modal_payload = None
+        self.modal_error = ""
+
+    def _render_modals(self,) -> None:
+
+        if self.modal_name is None:
+
+            return
+
+        if self.modal_pending:
+
+            imgui.open_popup(self.modal_name)
+            self.modal_pending = False
+
+        renderers: dict[str, Callable[[], None]] = {
+
+            "Instance": self._render_instance_modal,
+            "Delete Instance": self._render_delete_modal,
+
+        }
+        renderer = renderers.get(self.modal_name)
+
+        if renderer is not None:
+
+            renderer()
+
+    def _begin_modal(self, name: str, size: tuple[float, float],) -> bool:
+
+        imgui.set_next_window_size(size, imgui.Cond_.appearing)
+        visible, opened = imgui.begin_popup_modal(
+
+            name,
+            True,
+            imgui.WindowFlags_.no_collapse,
+
+        )
+
+        if opened is False:
+
+            self.modal_name = None
+
+        return visible
+
+    def _open_instance_modal(self, instance: InstanceRecord | None,) -> None:
+
+        settings = self.store.settings()
+        existing: DeviceImages | None = None
+
+        if instance is not None:
+
+            try:
+
+                existing = load_device_images(Path(instance.config))
+
+            except ValueError:
+
+                existing = None
+
+        self.instance_form = {
+
+            "record": instance,
+            "name": instance.name if instance else "",
+            "version": instance.version if instance else "HarmonyOS NEXT",
+            "architecture": instance.architecture if instance else "x86_64",
+            "resolution": instance.resolution if instance else "456x976",
+            "cpus": instance.cpus if instance else int(settings["default_cpus"]),
+            "memory_mib": (
+
+                instance.memory_mib
+                if instance
+                else int(settings["default_memory_mib"])
+
+            ),
+            "hdc_port": instance.hdc_port if instance else int(settings["default_hdc_port"]),
+            "accelerator": (
+
+                instance.accelerator
+                if instance
+                else str(settings["default_accelerator"])
+
+            ),
+
+        }
+
+        for name, _label in self.IMAGE_FIELDS:
+
+            self.instance_form[name] = str(getattr(existing, name)) if existing else ""
+
+        self.instance_tab = "Identity"
+        self._open_modal("Instance")
+
+    @staticmethod
+    def _form_text(
+
+        label: str,
+        key: str,
+        form: dict[str, Any],
+        hint: str = "",
+
+    ) -> None:
+
+        imgui.text_colored(imgui.get_style_color_vec4(imgui.Col_.text_disabled), label.upper())
+        imgui.set_next_item_width(-1.0)
+        _, form[key] = imgui.input_text_with_hint(f"##{key}", hint, str(form[key]))
+
+    def _render_instance_modal(self,) -> None:
+
+        if not self._begin_modal("Instance", (780.0, 680.0)):
+
+            return
+
+        instance = self.instance_form.get("record")
+        imgui.text("Edit Instance" if instance else "Create Instance")
+        imgui.separator()
+
+        if imgui.begin_tab_bar("instance-tabs"):
+
+            visible, _ = imgui.begin_tab_item("Identity")
+
+            if visible:
+
+                self.instance_tab = "Identity"
+                self._form_text(
+
+                    "Instance name",
+                    "name",
+                    self.instance_form,
+                    "HarmonyOS NEXT Device",
+
+                )
+                self._form_text(
+
+                    "HarmonyOS version",
+                    "version",
+                    self.instance_form,
+                    "HarmonyOS NEXT",
+
+                )
+                architectures = ("x86_64", "arm64")
+                architecture = (
+
+                    architectures.index(self.instance_form["architecture"])
+                    if self.instance_form["architecture"] in architectures
+                    else 0
+
+                )
+                _, architecture = imgui.combo("Architecture", architecture, architectures)
+                self.instance_form["architecture"] = architectures[architecture]
+                self._form_text(
+
+                    "Resolution",
+                    "resolution",
+                    self.instance_form,
+                    "456x976",
+
+                )
+                imgui.end_tab_item()
+
+            visible, _ = imgui.begin_tab_item("Images")
+
+            if visible:
+
+                self.instance_tab = "Images"
+
+                for key, label in self.IMAGE_FIELDS:
+
+                    imgui.push_id(key)
+                    imgui.text_colored(palette(self.dark)["muted"], label.upper())
+                    imgui.set_next_item_width(-88.0)
+                    _, self.instance_form[key] = imgui.input_text_with_hint(
+
+                        "##path",
+                        "Select an image file",
+                        str(self.instance_form[key]),
+
+                    )
+                    imgui.same_line()
+
+                    if imgui.button("Browse", (78.0, 0.0)):
+
+                        self.file_dialog = pfd.open_file(f"Select {label}")
+                        self.file_dialog_target = key
+
+                    imgui.pop_id()
+
+                imgui.end_tab_item()
+
+            visible, _ = imgui.begin_tab_item("Performance")
+
+            if visible:
+
+                self.instance_tab = "Performance"
+                _, self.instance_form["cpus"] = imgui.input_int(
+
+                    "Virtual CPUs",
+                    int(self.instance_form["cpus"]),
+                    1,
+                    4,
+
+                )
+                _, self.instance_form["memory_mib"] = imgui.input_int(
+
+                    "Memory (MiB)",
+                    int(self.instance_form["memory_mib"]),
+                    256,
+                    1024,
+
+                )
+                _, self.instance_form["hdc_port"] = imgui.input_int(
+
+                    "HDC host port",
+                    int(self.instance_form["hdc_port"]),
+                    1,
+                    10,
+
+                )
+                accelerators = ("Auto", "KVM", "WHPX", "TCG")
+                accelerator = (
+
+                    accelerators.index(self.instance_form["accelerator"])
+                    if self.instance_form["accelerator"] in accelerators
+                    else 0
+
+                )
+                _, accelerator = imgui.combo("Accelerator", accelerator, accelerators)
+                self.instance_form["accelerator"] = accelerators[accelerator]
+                imgui.end_tab_item()
+
+            imgui.end_tab_bar()
+
+        imgui.set_cursor_pos_y(
+
+            max(imgui.get_cursor_pos_y(), imgui.get_window_height() - 78.0)
+
+        )
+        imgui.separator()
+
+        if self.modal_error:
+
+            imgui.text_colored(palette(self.dark)["error"], self.modal_error)
+
+        if imgui.button("Cancel", (90.0, 32.0)):
+
+            self._close_modal()
+
+        imgui.same_line()
+
+        if self._primary_button("Save Instance", (126.0, 32.0)):
+
+            self._save_instance_form()
+
+        imgui.end_popup()
+
+    def _save_instance_form(self,) -> None:
+
+        try:
+
+            name = str(self.instance_form["name"]).strip()
+
+            if not name:
+
+                raise ValueError("Instance name is required")
+
+            cpus = int(self.instance_form["cpus"])
+            memory = int(self.instance_form["memory_mib"])
+            port = int(self.instance_form["hdc_port"])
+
+            if not 1 <= cpus <= 64:
+
+                raise ValueError("Virtual CPUs must be between 1 and 64")
+
+            if memory < 512:
+
+                raise ValueError("Memory must be at least 512 MiB")
+
+            if not 1 <= port <= 65535:
+
+                raise ValueError("HDC port must be between 1 and 65535")
+
+            missing = [
+
+                label
+                for key, label in self.IMAGE_FIELDS
+                if not str(self.instance_form[key]).strip()
+
+            ]
+
+            if missing:
+
+                raise ValueError(f"Missing image paths: {', '.join(missing)}")
+
+            image_values = {
+
+                key: Path(str(self.instance_form[key])).expanduser()
+                for key, _label in self.IMAGE_FIELDS
+
+            }
+            images = DeviceImages(**image_values)
+            record: InstanceRecord | None = self.instance_form.get("record")
+
+            if record is not None:
+
+                write_device_config(Path(record.config), images, overwrite=True)
+                record.name = name
+                record.version = str(self.instance_form["version"]).strip() or "HarmonyOS NEXT"
+                record.architecture = str(self.instance_form["architecture"])
+                record.resolution = str(self.instance_form["resolution"]).strip() or "456x976"
+                record.cpus = cpus
+                record.memory_mib = memory
+                record.hdc_port = port
+                record.accelerator = str(self.instance_form["accelerator"])
+                self.store.upsert_instance(record)
+
+            else:
+
+                slug = instance_identifier(name)
+                directory = self.store.data_directory / "instances" / slug
+                suffix = 2
+
+                while directory.exists():
+
+                    directory = (
+
+                        self.store.data_directory
+                        / "instances"
+                        / f"{slug}-{suffix}"
+
+                    )
+                    suffix += 1
+
+                config = directory / "device.json"
+                write_device_config(config, images)
+                record = self.store.create_instance(
+
+                    name,
+                    config,
+                    version=str(self.instance_form["version"]).strip()
+                    or "HarmonyOS NEXT",
+                    architecture=str(self.instance_form["architecture"]),
+                    resolution=str(self.instance_form["resolution"]).strip()
+                    or "456x976",
+                    cpus=cpus,
+                    memory_mib=memory,
+                    hdc_port=port,
+                    accelerator=str(self.instance_form["accelerator"]),
+
+                )
+
+            self.store.add_activity("success", "Instance configured", record.name, record.id)
+            self._reload_data()
+            self._toast(f"Configured {record.name}", "success")
+            self._close_modal()
+
+        except (OSError, ValueError) as error:
+
+            self.modal_error = str(error)
+
+    def _poll_file_dialog(self,) -> None:
+
+        if self.file_dialog is None or not self.file_dialog.ready():
+
+            return
+
+        result = self.file_dialog.result()
+        target = self.file_dialog_target
+        self.file_dialog = None
+        self.file_dialog_target = None
+
+        if target is None or not result:
+
+            return
+
+        value = result[0] if isinstance(result, list) else result
+        self.instance_form[target] = str(value)
+
+    def _render_delete_modal(self,) -> None:
+
+        if not self._begin_modal("Delete Instance", (470.0, 220.0)):
+
+            return
+
+        instance: InstanceRecord = self.modal_payload
+        imgui.text("Delete instance")
+        imgui.separator()
+        imgui.text_wrapped(
+
+            f"Remove '{instance.name}' from the manager? Disk images will not be deleted."
+
+        )
+        active = self._is_active(instance)
+
+        if active:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                "Stop this instance before deleting it.",
+
+            )
+
+        imgui.set_cursor_pos_y(
+
+            max(imgui.get_cursor_pos_y(), imgui.get_window_height() - 64.0)
+
+        )
+
+        if imgui.button("Cancel", (90.0, 32.0)):
+
+            self._close_modal()
+
+        imgui.same_line()
+        imgui.begin_disabled(active)
+
+        if self._primary_button("Delete", (90.0, 32.0)):
+
+            self.store.delete_instance(instance.id)
+            self.store.add_activity("info", "Instance removed", instance.name, instance.id)
+            self._reload_data()
+            self.detail_instance_id = ""
+            self._toast("Instance removed. Disk images were preserved.", "success")
+            self._close_modal()
+
+        imgui.end_disabled()
+        imgui.end_popup()
 
     def _nav_button(
 
