@@ -334,7 +334,9 @@ class GuiStore:
 
     def clear_activity(self,) -> None:
 
-        self._write(self.activity_path, [])
+        with self._records_lock:
+
+            self._write(self.activity_path, [])
 
     def downloads(self,) -> list[DownloadRecord]:
 

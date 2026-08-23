@@ -119,6 +119,7 @@ class HarmonyEmulatorApp:
         self.search = ""
         self.instance_filter = ""
         self.images_tab = "Installed"
+        self.activity_filter = "All"
         self.events: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
         self.status_snapshot = RuntimeSnapshot(False)
         self.tool_status = {
@@ -130,6 +131,8 @@ class HarmonyEmulatorApp:
         }
         self.status_busy = False
         self.last_status_request = 0.0
+        self.diagnostics: dict[str, str] | None = None
+        self.diagnostics_loading = False
         self.toasts: list[tuple[float, str, str]] = []
         self.modal_name: str | None = None
         self.modal_payload: Any = None
@@ -304,6 +307,18 @@ class HarmonyEmulatorApp:
         elif self.page == "Downloads":
 
             self._render_downloads()
+
+        elif self.page == "Activity":
+
+            self._render_activity()
+
+        elif self.page == "Settings":
+
+            self._render_settings()
+
+        elif self.page == "About":
+
+            self._render_about()
 
         else:
 
@@ -968,6 +983,253 @@ class HarmonyEmulatorApp:
             imgui.end_child()
             imgui.pop_id()
 
+    def _render_activity(self,) -> None:
+
+        filters = ("All", "Success", "Info", "Error")
+        current = filters.index(self.activity_filter)
+        imgui.set_next_item_width(180.0)
+        changed, current = imgui.combo("##activity-filter", current, filters)
+
+        if changed:
+
+            self.activity_filter = filters[current]
+
+        imgui.same_line(self._right_x(60.0))
+
+        if imgui.button("Clear"):
+
+            self._open_modal("Clear Activity")
+
+        selected = self.activity_filter.casefold()
+        records = [
+
+            record
+            for record in self.activities
+            if selected == "all" or record.level.casefold() == selected
+
+        ]
+
+        if imgui.begin_table("activity-table", 4, TABLE_FLAGS, (0.0, -1.0)):
+
+            imgui.table_setup_column("LEVEL", imgui.TableColumnFlags_.width_fixed, 90.0)
+            imgui.table_setup_column("EVENT", imgui.TableColumnFlags_.width_fixed, 220.0)
+            imgui.table_setup_column("DETAIL", imgui.TableColumnFlags_.width_stretch, 1.0)
+            imgui.table_setup_column("TIMESTAMP", imgui.TableColumnFlags_.width_fixed, 150.0)
+            imgui.table_headers_row()
+            clipper = imgui.ListClipper()
+            clipper.begin(len(records))
+
+            while clipper.step():
+
+                for index in range(clipper.display_start, clipper.display_end):
+
+                    record = records[index]
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+                    self._status_text(record.level.title())
+                    imgui.table_next_column()
+                    imgui.text(one_line(record.title, 80))
+                    imgui.table_next_column()
+                    imgui.text(one_line(record.detail, 220))
+                    imgui.table_next_column()
+                    imgui.text(timestamp(record.timestamp))
+
+            clipper.end()
+            imgui.end_table()
+
+    def _render_settings(self,) -> None:
+
+        settings = self.store.settings()
+        imgui.begin_child("appearance-settings", (0.0, 86.0), imgui.ChildFlags_.borders)
+        self._section_header("Appearance")
+        choices = ("Light", "Dark")
+        current = 1 if self.dark else 0
+        imgui.set_next_item_width(180.0)
+        changed, current = imgui.combo("Application theme", current, choices)
+
+        if changed:
+
+            self.dark = current == 1
+            apply_theme(self.dark)
+            settings["appearance"] = choices[current]
+            self.store.save_settings(settings)
+
+        imgui.end_child()
+
+        if not hasattr(self, "settings_form"):
+
+            self.settings_form = {
+
+                "default_cpus": int(settings["default_cpus"]),
+                "default_memory_mib": int(settings["default_memory_mib"]),
+                "default_hdc_port": int(settings["default_hdc_port"]),
+                "downloads_directory": str(settings["downloads_directory"]),
+
+            }
+
+        imgui.begin_child("emulator-defaults", (0.0, 230.0), imgui.ChildFlags_.borders)
+        self._section_header("Emulator defaults")
+        _, self.settings_form["default_cpus"] = imgui.input_int(
+
+            "Virtual CPUs",
+            self.settings_form["default_cpus"],
+
+        )
+        _, self.settings_form["default_memory_mib"] = imgui.input_int(
+
+            "Memory (MiB)",
+            self.settings_form["default_memory_mib"],
+            256,
+            1024,
+
+        )
+        _, self.settings_form["default_hdc_port"] = imgui.input_int(
+
+            "HDC host port",
+            self.settings_form["default_hdc_port"],
+
+        )
+        _, self.settings_form["downloads_directory"] = imgui.input_text(
+
+            "Downloads directory",
+            self.settings_form["downloads_directory"],
+
+        )
+
+        if self._primary_button("Save Settings"):
+
+            self._save_settings()
+
+        imgui.end_child()
+        imgui.spacing()
+        self._ensure_diagnostics()
+        imgui.begin_child("runtime-diagnostics", (0.0, 0.0), imgui.ChildFlags_.borders)
+        self._section_header("Runtime diagnostics")
+
+        if self.diagnostics is None:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                "Collecting runtime information...",
+
+            )
+
+        elif imgui.begin_table(
+
+            "diagnostics-table",
+            2,
+            imgui.TableFlags_.row_bg | imgui.TableFlags_.borders_inner_h,
+
+        ):
+
+            imgui.table_setup_column("KEY", imgui.TableColumnFlags_.width_fixed, 150.0)
+            imgui.table_setup_column("VALUE", imgui.TableColumnFlags_.width_stretch)
+
+            for label, value in self.diagnostics.items():
+
+                imgui.table_next_row()
+                imgui.table_next_column()
+                imgui.text_colored(palette(self.dark)["muted"], label.upper())
+                imgui.table_next_column()
+                imgui.text_wrapped(value)
+
+            imgui.end_table()
+
+        imgui.end_child()
+
+    def _save_settings(self,) -> None:
+
+        cpus = int(self.settings_form["default_cpus"])
+        memory = int(self.settings_form["default_memory_mib"])
+        port = int(self.settings_form["default_hdc_port"])
+        downloads_directory = str(self.settings_form["downloads_directory"]).strip()
+
+        if not 1 <= cpus <= 64:
+
+            self._toast("Virtual CPUs must be between 1 and 64", "error")
+
+            return
+
+        if memory < 512:
+
+            self._toast("Memory must be at least 512 MiB", "error")
+
+            return
+
+        if not 1 <= port <= 65535:
+
+            self._toast("HDC port must be between 1 and 65535", "error")
+
+            return
+
+        if not downloads_directory:
+
+            self._toast("Downloads directory is required", "error")
+
+            return
+
+        settings = self.store.settings()
+        settings.update(
+
+            {
+
+                "appearance": "Dark" if self.dark else "Light",
+                "default_cpus": cpus,
+                "default_memory_mib": memory,
+                "default_hdc_port": port,
+                "downloads_directory": downloads_directory,
+
+            }
+
+        )
+        self.store.save_settings(settings)
+        self._toast("Settings saved", "success")
+
+    def _render_about(self,) -> None:
+
+        self._ensure_diagnostics()
+        imgui.begin_child("about-brand", (0.0, 108.0), imgui.ChildFlags_.borders)
+
+        try:
+
+            hello_imgui.image_from_asset("harmony-emulator.png", (68.0, 68.0))
+
+        except RuntimeError:
+
+            imgui.button("H", (68.0, 68.0))
+
+        imgui.same_line()
+        imgui.begin_group()
+        imgui.text("HarmonyOS Emulator")
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "Emulator Manager experimental interface",
+
+        )
+        imgui.text_colored(palette(self.dark)["muted"], "ImGui Bundle interface")
+        imgui.end_group()
+        imgui.end_child()
+        imgui.spacing()
+        imgui.begin_child("about-diagnostics", (0.0, 0.0), imgui.ChildFlags_.borders)
+        self._section_header("Environment")
+
+        if self.diagnostics is None:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                "Collecting runtime information...",
+
+            )
+
+        else:
+
+            self._key_value_table("about-environment", tuple(self.diagnostics.items()))
+
+        imgui.end_child()
+
     def _render_instance_detail(self,) -> None:
 
         instance = next(
@@ -1163,14 +1425,17 @@ class HarmonyEmulatorApp:
     def _status_text(self, value: str,) -> None:
 
         colors = palette(self.dark)
+        normalized = value.casefold()
         color = (
 
             colors["success"]
-            if value in {"Running", "Ready", "Complete"}
+            if normalized in {"complete", "connected", "ready", "running", "success"}
             else colors["error"]
-            if value in {"Failed", "Error", "Missing"}
+            if normalized in {"error", "failed", "missing"}
             else colors["warning"]
-            if value in {"Starting", "Downloading", "Preparing"}
+            if normalized in {"downloading", "preparing", "queued", "starting", "waiting"}
+            else colors["info"]
+            if normalized == "info"
             else colors["muted"]
 
         )
@@ -1247,6 +1512,21 @@ class HarmonyEmulatorApp:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _ensure_diagnostics(self,) -> None:
+
+        if self.diagnostics is not None or self.diagnostics_loading:
+
+            return
+
+        self.diagnostics_loading = True
+
+        def worker() -> None:
+
+            values = self.backend.diagnostics()
+            self.events.put(("diagnostics", values))
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _drain_events(self,) -> None:
 
         while True:
@@ -1274,6 +1554,11 @@ class HarmonyEmulatorApp:
             elif event == "download":
 
                 self._reload_data()
+
+            elif event == "diagnostics":
+
+                self.diagnostics = payload
+                self.diagnostics_loading = False
 
     def _run_backend(
 
@@ -1453,6 +1738,7 @@ class HarmonyEmulatorApp:
             "Instance": self._render_instance_modal,
             "Download Image": self._render_download_modal,
             "Delete Instance": self._render_delete_modal,
+            "Clear Activity": self._render_clear_activity_modal,
 
         }
         renderer = renderers.get(self.modal_name)
@@ -1977,6 +2263,39 @@ class HarmonyEmulatorApp:
             self._close_modal()
 
         imgui.end_disabled()
+        imgui.end_popup()
+
+    def _render_clear_activity_modal(self,) -> None:
+
+        if not self._begin_modal("Clear Activity", (430.0, 190.0)):
+
+            return
+
+        imgui.text("Clear activity history?")
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "This removes the local event list from the manager.",
+
+        )
+        imgui.set_cursor_pos_y(
+
+            max(imgui.get_cursor_pos_y(), imgui.get_window_height() - 64.0)
+
+        )
+
+        if imgui.button("Cancel", (90.0, 32.0)):
+
+            self._close_modal()
+
+        imgui.same_line()
+
+        if self._primary_button("Clear", (90.0, 32.0)):
+
+            self.store.clear_activity()
+            self._reload_data()
+            self._close_modal()
+
         imgui.end_popup()
 
     def _nav_button(

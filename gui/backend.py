@@ -55,6 +55,8 @@ class EmulatorBackend:
         self._processes: dict[int, psutil.Process] = {}
         self._hdc_status = "Ready"
         self._hdc_status_checked_at = 0.0
+        self._diagnostics_cache: dict[str, str] | None = None
+        self._diagnostics_lock = threading.Lock()
 
     @property
     def qemu_binary(self,) -> Path:
@@ -379,6 +381,66 @@ class EmulatorBackend:
             callback(record)
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def diagnostics(self,) -> dict[str, str]:
+        """Coleta versões externas uma única vez durante a execução da interface."""
+
+        with self._diagnostics_lock:
+
+            if self._diagnostics_cache is None:
+
+                values = self.store.diagnostic_data()
+                values.update(
+
+                    {
+
+                        "QEMU": (
+
+                            self._version([str(self.qemu_binary), "--version"])
+                            if self.qemu_binary.is_file()
+                            else "Not built"
+
+                        ),
+                        "HDC": (
+
+                            self._version([str(self.hdc_binary), "-v"])
+                            if self.hdc_binary.is_file()
+                            else "Not built"
+
+                        ),
+                        "Accelerator": self.detect_accelerator(),
+
+                    }
+
+                )
+                self._diagnostics_cache = values
+
+            return dict(self._diagnostics_cache)
+
+    @staticmethod
+    def _version(command: list[str],) -> str:
+
+        try:
+
+            result = subprocess.run(
+
+                command,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=5,
+                check=False,
+
+            )
+            output = result.stdout.strip()
+
+            return output.splitlines()[0] if output else "Unknown"
+
+        except (OSError, subprocess.TimeoutExpired):
+
+            return "Unavailable"
 
     @staticmethod
     def disk_usage(paths: list[Path],) -> int:
