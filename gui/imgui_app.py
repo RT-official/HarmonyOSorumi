@@ -17,6 +17,7 @@ from imgui_bundle import portable_file_dialogs as pfd
 
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.imgui_theme import apply_theme, palette
+from gui.research_tools import RESEARCH_TOOL_BY_KEY, RESEARCH_TOOLS, ResearchToolSpec
 from gui.store import DownloadRecord, GuiStore, InstanceRecord, instance_identifier
 from harmony.config import load_device_images, write_device_config
 from harmony.device import DeviceImages
@@ -131,6 +132,8 @@ class HarmonyEmulatorApp:
         self.instance_filter = ""
         self.images_tab = "Installed"
         self.activity_filter = "All"
+        self.research_category = "Analysis"
+        self.research_target = 0
         self.events: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
         self.status_snapshot = RuntimeSnapshot(False)
         self.tool_status = {
@@ -161,6 +164,8 @@ class HarmonyEmulatorApp:
         self.shell_cwd = "/"
         self.shell_busy = False
         self.shell_scroll_pending = False
+        self.research_filter = ""
+        self.research_option = 0
         self.font_regular: Any = None
         self.font_bold: Any = None
 
@@ -329,6 +334,10 @@ class HarmonyEmulatorApp:
         elif self.page == "Activity":
 
             self._render_activity()
+
+        elif self.page == "Research":
+
+            self._render_research()
 
         elif self.page == "Settings":
 
@@ -748,7 +757,7 @@ class HarmonyEmulatorApp:
 
                 "ACTIONS",
                 imgui.TableColumnFlags_.width_fixed,
-                208.0,
+                240.0,
 
             )
             imgui.table_headers_row()
@@ -819,6 +828,12 @@ class HarmonyEmulatorApp:
                 if self._icon_button(fa.ICON_FA_COPY, "Clone", "clone"):
 
                     self._clone_instance(instance)
+
+                imgui.same_line()
+
+                if self._icon_button(fa.ICON_FA_BUG, "Trace syscalls", "trace"):
+
+                    self._open_research_tool("syscalls", instance)
 
                 imgui.same_line()
 
@@ -1074,6 +1089,88 @@ class HarmonyEmulatorApp:
 
             clipper.end()
             imgui.end_table()
+
+    def _render_research(self,) -> None:
+
+        if not self.instances:
+
+            self._empty_state(
+
+                "No instances",
+                "Create an instance before opening the research tools.",
+
+            )
+
+            return
+
+        self.research_target = min(self.research_target, len(self.instances) - 1)
+        labels = [f"{instance.name}  [{instance.id}]" for instance in self.instances]
+        imgui.text_colored(palette(self.dark)["muted"], "TARGET INSTANCE")
+        imgui.same_line()
+        imgui.set_next_item_width(max(240.0, imgui.get_content_region_avail().x * 0.45))
+        _, self.research_target = imgui.combo(
+
+            "##research-target",
+            self.research_target,
+            labels,
+
+        )
+        imgui.same_line()
+
+        for index, category in enumerate(("Runtime", "Analysis", "Workflow")):
+
+            if index:
+
+                imgui.same_line()
+
+            if self._nav_button(
+
+                category,
+                self.research_category == category,
+                104.0,
+                f"research-{category}",
+
+            ):
+
+                self.research_category = category
+
+        imgui.separator()
+        tools = [
+
+            tool
+            for tool in RESEARCH_TOOLS
+            if tool.category == self.research_category
+
+        ]
+        available = imgui.get_content_region_avail().x
+        columns = 1 if available < 720.0 else 2
+        card_width = max(300.0, (available - 8.0) / columns)
+
+        for index, tool in enumerate(tools):
+
+            imgui.push_id(tool.key)
+            imgui.begin_child("tool-card", (card_width, 116.0), imgui.ChildFlags_.borders)
+            imgui.text(tool.title)
+            imgui.same_line(self._right_x(75.0))
+            imgui.text_colored(palette(self.dark)["muted"], tool.category.upper())
+            imgui.text_wrapped(tool.description)
+            imgui.set_cursor_pos_y(max(imgui.get_cursor_pos_y(), 76.0))
+
+            if imgui.button("Open", (70.0, 27.0)):
+
+                self._open_research_tool(
+
+                    tool.key,
+                    self.instances[self.research_target],
+
+                )
+
+            imgui.end_child()
+            imgui.pop_id()
+
+            if index % columns != columns - 1:
+
+                imgui.same_line()
 
     def _render_settings(self,) -> None:
 
@@ -1816,6 +1913,7 @@ class HarmonyEmulatorApp:
             "Clear Activity": self._render_clear_activity_modal,
             "Logs": self._render_logs_modal,
             "HDC Shell": self._render_shell_modal,
+            "Research Tool": self._render_research_modal,
 
         }
         renderer = renderers.get(self.modal_name)
@@ -2578,6 +2676,123 @@ class HarmonyEmulatorApp:
 
         self.shell_output = self.shell_output[-self.MAX_SHELL_OUTPUT:]
         self.shell_scroll_pending = True
+
+    def _open_research_tool(self, key: str, instance: InstanceRecord,) -> None:
+
+        self.research_filter = ""
+        self.research_option = 0
+        self._open_modal(
+
+            "Research Tool",
+            (RESEARCH_TOOL_BY_KEY[key], instance),
+
+        )
+
+    def _render_research_modal(self,) -> None:
+
+        if not self._begin_modal("Research Tool", (1060.0, 700.0)):
+
+            return
+
+        spec, instance = self.modal_payload
+        assert isinstance(spec, ResearchToolSpec)
+        assert isinstance(instance, InstanceRecord)
+        active = self._is_active(instance)
+        imgui.text(spec.title)
+        imgui.text_colored(palette(self.dark)["muted"], spec.description)
+        imgui.begin_child("research-summary", (0.0, 70.0), imgui.ChildFlags_.borders)
+        values = (
+
+            ("INSTANCE", instance.name),
+            ("ARCHITECTURE", instance.architecture),
+            ("RUNTIME", "Running" if active else "Stopped"),
+            ("DATA SOURCE", "Mock provider"),
+
+        )
+        width = max(160.0, imgui.get_content_region_avail().x / len(values))
+
+        for index, (label, value) in enumerate(values):
+
+            imgui.begin_group()
+            imgui.text_colored(palette(self.dark)["muted"], label)
+            imgui.text(value)
+            imgui.end_group()
+
+            if index < len(values) - 1:
+
+                imgui.same_line((index + 1) * width)
+
+        imgui.end_child()
+        filter_width = max(260.0, imgui.get_content_region_avail().x * 0.52)
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], spec.filter_label.upper())
+        imgui.set_next_item_width(filter_width)
+        _, self.research_filter = imgui.input_text_with_hint(
+
+            "##research-filter",
+            spec.filter_hint,
+            self.research_filter,
+
+        )
+        imgui.end_group()
+        imgui.same_line()
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], spec.option_label.upper())
+        imgui.set_next_item_width(220.0)
+        _, self.research_option = imgui.combo(
+
+            "##research-option",
+            self.research_option,
+            spec.options,
+
+        )
+        imgui.end_group()
+        imgui.same_line()
+        imgui.begin_disabled()
+        self._primary_button(spec.action, (126.0, 0.0))
+        imgui.end_disabled()
+        table_height = max(240.0, imgui.get_content_region_avail().y - 88.0)
+
+        if imgui.begin_table(
+
+            "research-results",
+            len(spec.columns),
+            TABLE_FLAGS,
+            (0.0, table_height),
+
+        ):
+
+            for column in spec.columns:
+
+                imgui.table_setup_column(
+
+                    column,
+                    imgui.TableColumnFlags_.width_stretch,
+
+                )
+
+            imgui.table_headers_row()
+            imgui.end_table()
+
+        imgui.text(spec.empty_title)
+        imgui.text_colored(palette(self.dark)["muted"], spec.empty_detail)
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "MOCK BACKEND  |  NOT CONNECTED",
+
+        )
+        imgui.same_line(self._right_x(170.0))
+        imgui.begin_disabled()
+        imgui.button("Export", (78.0, 30.0))
+        imgui.end_disabled()
+        imgui.same_line()
+
+        if imgui.button("Close", (78.0, 30.0)):
+
+            self._close_modal()
+
+        imgui.end_popup()
 
     def _render_clear_activity_modal(self,) -> None:
 
