@@ -464,7 +464,7 @@ class HarmonyEmulatorApp:
 
             imgui.pop_font()
 
-        if imgui.get_window_width() >= 400.0:
+        if imgui.get_window_width() >= 520.0 or self.search:
 
             imgui.same_line(132.0)
             remaining_width = imgui.get_content_region_avail().x
