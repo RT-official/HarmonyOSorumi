@@ -292,7 +292,9 @@ def command_prepare(arguments: argparse.Namespace) -> int:
         return 1
 
     arkweb = "installed" if result.arkweb_installed else "already available"
+    wallpapers = "installed" if result.wallpapers_installed else "already configured"
     print(f"[OK] HarmonyOS guest is ready: ArkWebCore {arkweb}")
+    print(f"Wallpapers: {wallpapers}")
     print(f"SceneBoard: {result.scene_board.focus.value}")
 
     return 0

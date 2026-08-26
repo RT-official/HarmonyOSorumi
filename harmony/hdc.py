@@ -37,6 +37,7 @@ ABILITY_IDENTIFIER_PATTERN = r"[A-Za-z0-9_.]+"
 # boot, portanto o launcher a restaura depois que o sistema estiver pronto.
 NETWORK_INTERFACE = "eth0"
 NETWORK_GATEWAY = "10.0.2.2"
+UNLOCK_SWIPE_COMMAND = "uitest uiInput swipe 672 2400 672 500 1200"
 
 
 class HdcCommandError(RuntimeError):
@@ -179,6 +180,25 @@ def open_hdc_shell(binary: Path, port: int, command: list[str],) -> subprocess.C
         raise HdcCommandError(f"[X] HDC shell failed: {details}")
 
     return result
+
+
+def swipe_harmony_lock_screen(binary: Path, port: int, timeout: float = 15,) -> None:
+    """Dispensa a lock screen pelas coordenadas nativas do display Teleport."""
+
+    connect_hdc(binary, port)
+    result = run_hdc(
+
+        binary,
+        ["-t", hdc_target(port), "shell", UNLOCK_SWIPE_COMMAND],
+        timeout=timeout,
+
+    )
+
+    if not command_succeeded(result):
+
+        details = command_output(result) or f"exit code {result.returncode}"
+
+        raise HdcCommandError(f"[X] unable to swipe the HarmonyOS lock screen: {details}")
 
 
 def _transfer_hdc_file(binary: Path, port: int, operation: str, source: str, destination: str, timeout: float = 180,) -> subprocess.CompletedProcess[str]:

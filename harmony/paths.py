@@ -50,6 +50,18 @@ class ProjectPaths:
         return self.shared_runtime / "ArkWebCore.hap"
 
     @property
+    def wallpaper_assets(self) -> Path:
+        """Localiza os wallpapers preparados a partir dos arquivos da pesquisa."""
+
+        return self.root / "research_ida_idbs" / "wpp"
+
+    @property
+    def wallpaper_runtime(self) -> Path:
+        """Mantém as variantes ajustadas para a resolução do device Teleport."""
+
+        return self.shared_runtime / "wallpapers"
+
+    @property
     def logs(self) -> Path:
 
         return self.root / "logs"

@@ -16,6 +16,7 @@ from harmony.paths import ProjectPaths
 from harmony.sceneboard import SceneBoardState
 from harmony.session import SessionPreparationError, ensure_desktop_unlocked
 from harmony.state import RuntimeState
+from harmony.wallpaper import WallpaperPreparationError, ensure_harmony_wallpapers
 
 
 class BootstrapError(RuntimeError):
@@ -26,6 +27,7 @@ class BootstrapError(RuntimeError):
 class BootstrapResult:
     """Esta classe resume os efeitos confirmados durante a preparação do primeiro boot."""
 
+    wallpapers_installed: bool
     arkweb_installed: bool
     scene_board: SceneBoardState
 
@@ -34,15 +36,23 @@ def prepare_harmony_guest(paths: ProjectPaths, binary: Path, state: RuntimeState
     """
     Prepara serviços e interface somente depois que o QEMU já foi iniciado.
     A ordem reproduz o fluxo estabilizado durante a pesquisa: o HDC deve estar
-    funcional antes da preparação do ArkWeb; a tela é acordada somente depois
-    da instalação; por fim, o SceneBoard confirma que o launcher pode receber
-    interação do usuário e a rota de rede é restaurada depois que os serviços
-    do sistema já estabilizaram.
+    funcional antes da instalação dos wallpapers e da preparação do ArkWeb. A
+    tela é acordada somente depois da instalação; por fim, o SceneBoard confirma
+    que o launcher pode receber interação do usuário e a rota de rede é
+    restaurada depois que os serviços do sistema já estabilizaram.
     """
 
     try:
 
         wait_for_hdc(binary, state.hdc_port, hdc_timeout)
+        wallpapers_installed = ensure_harmony_wallpapers(
+
+            paths,
+            binary,
+            state.hdc_port,
+            transfer_timeout,
+
+        )
         arkweb_installed = ensure_arkweb_core(
 
             paths,
@@ -64,12 +74,13 @@ def prepare_harmony_guest(paths: ProjectPaths, binary: Path, state: RuntimeState
         )
         configure_harmony_network(binary, state.hdc_port)
 
-    except (ArkWebPreparationError, HdcCommandError, SessionPreparationError) as error:
+    except (ArkWebPreparationError, HdcCommandError, SessionPreparationError, WallpaperPreparationError) as error:
 
         raise BootstrapError(f"[X] unable to prepare the HarmonyOS guest: {error}") from error
 
     return BootstrapResult(
 
+        wallpapers_installed=wallpapers_installed,
         arkweb_installed=arkweb_installed,
         scene_board=scene_board,
 

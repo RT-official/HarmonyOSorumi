@@ -4,7 +4,7 @@ import os
 import time
 from pathlib import Path
 
-from harmony.hdc import HdcCommandError, read_sceneboard_state
+from harmony.hdc import HdcCommandError, read_sceneboard_state, swipe_harmony_lock_screen
 from harmony.sceneboard import SceneBoardFocus, SceneBoardState
 from harmony.windows import (
 
@@ -23,10 +23,10 @@ class SessionPreparationError(RuntimeError):
 def ensure_desktop_unlocked(binary: Path, port: int, pid: int, timeout: float = 45,) -> SceneBoardState:
     """
     Aguarda o desktop e dispensa a lock screen quando o host exige interação.
-    O overlay SDL executa o gesto automaticamente no Linux. No Windows, o
-    mesmo arraste é publicado diretamente na área cliente da janela do QEMU.
-    O SceneBoard é consultado depois de cada tentativa para evitar assumir que
-    um evento de entrada foi aceito pelo guest.
+    O uitest executa o gesto dentro do guest nos dois hosts. No Windows, a
+    janela nativa permanece como fallback caso a injeção do sistema falhe. O
+    SceneBoard é consultado depois de cada tentativa para evitar assumir que um
+    evento de entrada foi aceito pelo guest.
     """
 
     if timeout <= 0:
@@ -54,7 +54,16 @@ def ensure_desktop_unlocked(binary: Path, port: int, pid: int, timeout: float = 
 
             if state.lock_screen_visible or state.focus == SceneBoardFocus.LOCK_SCREEN:
 
-                if os.name == "nt":
+                try:
+
+                    swipe_harmony_lock_screen(binary, port)
+                    delay = 3.0
+
+                except HdcCommandError:
+
+                    if os.name != "nt":
+
+                        raise
 
                     window = find_qemu_window(pid)
                     width, height = window_client_size(window)
@@ -69,10 +78,6 @@ def ensure_desktop_unlocked(binary: Path, port: int, pid: int, timeout: float = 
                     )
                     windows_swipe_attempted = True
                     delay = 3.0
-
-                else:
-
-                    delay = 1.0
 
         except (HdcCommandError, OSError, WindowsInteractionError) as error:
 
