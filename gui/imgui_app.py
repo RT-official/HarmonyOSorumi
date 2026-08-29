@@ -166,6 +166,11 @@ class HarmonyEmulatorApp:
         self.shell_scroll_pending = False
         self.research_filter = ""
         self.research_option = 0
+        self.syscall_trace = self.backend.syscall_trace_snapshot()
+        self.syscall_trace_dirty = False
+        self.syscall_trace_refreshed_at = 0.0
+        self.syscall_auto_scroll = True
+        self.syscall_rendered_count = 0
         self.font_regular: Any = None
         self.font_bold: Any = None
 
@@ -262,11 +267,13 @@ class HarmonyEmulatorApp:
 
     def _before_exit(self,) -> None:
 
+        self.backend.shutdown()
         self.events = queue.SimpleQueue()
 
     def render(self,) -> None:
 
         self._drain_events()
+        self._refresh_syscall_trace()
         self._poll_file_dialog()
         self._request_status()
         self._render_shell()
@@ -2673,7 +2680,11 @@ class HarmonyEmulatorApp:
 
         value = result[0] if isinstance(result, list) else result
 
-        if isinstance(target, tuple):
+        if isinstance(target, tuple) and target[0] == "syscalls":
+
+            self._export_syscall_trace(Path(value))
+
+        elif isinstance(target, tuple):
 
             _form, key = target
             self.download_form[key] = str(value)
@@ -2973,6 +2984,12 @@ class HarmonyEmulatorApp:
 
         self.research_filter = ""
         self.research_option = 0
+
+        if key == "syscalls":
+
+            self.syscall_trace = self.backend.syscall_trace_snapshot()
+            self.syscall_rendered_count = self.syscall_trace.received
+
         self._open_modal(
 
             "Research Tool",
@@ -2982,13 +2999,20 @@ class HarmonyEmulatorApp:
 
     def _render_research_modal(self,) -> None:
 
+        spec, instance = self.modal_payload
+        assert isinstance(spec, ResearchToolSpec)
+        assert isinstance(instance, InstanceRecord)
+
+        if spec.key == "syscalls":
+
+            self._render_syscall_trace_modal(spec, instance)
+
+            return
+
         if not self._begin_modal("Research Tool", (1060.0, 700.0)):
 
             return
 
-        spec, instance = self.modal_payload
-        assert isinstance(spec, ResearchToolSpec)
-        assert isinstance(instance, InstanceRecord)
         active = self._is_active(instance)
         imgui.text(spec.title)
         imgui.text_colored(palette(self.dark)["muted"], spec.description)
@@ -3117,6 +3141,371 @@ class HarmonyEmulatorApp:
             self._close_modal()
 
         imgui.end_popup()
+
+    def _render_syscall_trace_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
+
+        if not self._begin_modal("Research Tool", (1180.0, 760.0)):
+
+            return
+
+        active = self._is_active(instance)
+        trace = self.syscall_trace
+        capturing = trace.state in {"Starting", "Running", "Paused", "Stopping"}
+
+        imgui.text(spec.title)
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "Stream Linux x86_64 syscall entry and exit events from the guest tracefs instance.",
+
+        )
+        imgui.begin_child(
+
+            "syscall-summary",
+            (0.0, 72.0),
+            imgui.ChildFlags_.borders,
+
+        )
+        values = (
+
+            ("INSTANCE", instance.name),
+            ("PROVIDER", "tracefs / raw_syscalls / 362 signatures"),
+            ("STATE", trace.state),
+            ("EVENTS", f"{trace.received:,} received  |  {trace.dropped:,} dropped"),
+
+        )
+        width = max(180.0, imgui.get_content_region_avail().x / 4.0)
+
+        for index, (label, value) in enumerate(values):
+
+            imgui.begin_group()
+            imgui.text_colored(palette(self.dark)["muted"], label)
+
+            if label == "STATE":
+
+                self._status_text(value)
+
+            else:
+
+                imgui.text(value)
+
+            imgui.end_group()
+
+            if index < 3:
+
+                imgui.same_line((index + 1) * width)
+
+        imgui.end_child()
+        imgui.begin_disabled(capturing)
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], "PROCESS")
+        imgui.set_next_item_width(300.0)
+        _, self.research_filter = imgui.input_text_with_hint(
+
+            "##syscall-process",
+            "All processes, PID or process name",
+            self.research_filter,
+
+        )
+        imgui.end_group()
+        imgui.same_line()
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], "CATEGORY")
+        imgui.set_next_item_width(190.0)
+        _, self.research_option = imgui.combo(
+
+            "##syscall-category",
+            self.research_option,
+            spec.options,
+
+        )
+        imgui.end_group()
+        imgui.end_disabled()
+        imgui.same_line()
+
+        if not capturing:
+
+            imgui.begin_disabled(not active)
+
+            if self._primary_button(f"{fa.ICON_FA_PLAY}  Start Trace", (126.0, 0.0)) and active:
+
+                self._start_syscall_trace()
+
+            imgui.end_disabled()
+
+        else:
+
+            if trace.state == "Paused":
+
+                if imgui.button(f"{fa.ICON_FA_PLAY}  Resume", (98.0, 0.0)):
+
+                    self.backend.resume_syscall_trace()
+                    self._mark_syscall_trace_dirty()
+
+            elif trace.state == "Running":
+
+                if imgui.button(f"{fa.ICON_FA_PAUSE}  Pause", (98.0, 0.0)):
+
+                    self.backend.pause_syscall_trace()
+                    self._mark_syscall_trace_dirty()
+
+            else:
+
+                imgui.begin_disabled()
+                imgui.button(trace.state, (98.0, 0.0))
+                imgui.end_disabled()
+
+            imgui.same_line()
+
+            if imgui.button(f"{fa.ICON_FA_STOP}  Stop", (82.0, 0.0)):
+
+                self._stop_syscall_trace()
+
+        if not active and not capturing:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                "Start this instance before opening a trace session.",
+
+            )
+
+        elif trace.error:
+
+            imgui.text_colored(palette(self.dark)["error"], trace.error)
+
+        else:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                "Known arguments, flags, pathnames, results and errno values are decoded. "
+                "Hover arguments to inspect raw registers.",
+
+            )
+
+        rows = trace.events[-5000:]
+        table_height = max(260.0, imgui.get_content_region_avail().y - 78.0)
+
+        if imgui.begin_table(
+
+            "syscall-results",
+            7,
+            TABLE_FLAGS,
+            (0.0, table_height),
+
+        ):
+
+            imgui.table_setup_scroll_freeze(0, 1)
+            imgui.table_setup_column(
+
+                "TIMESTAMP",
+                imgui.TableColumnFlags_.width_fixed,
+                108.0,
+
+            )
+            imgui.table_setup_column(
+
+                "PROCESS",
+                imgui.TableColumnFlags_.width_fixed,
+                150.0,
+
+            )
+            imgui.table_setup_column(
+
+                "PID / TID",
+                imgui.TableColumnFlags_.width_fixed,
+                112.0,
+
+            )
+            imgui.table_setup_column(
+
+                "SYSCALL",
+                imgui.TableColumnFlags_.width_fixed,
+                150.0,
+
+            )
+            imgui.table_setup_column(
+
+                "ARGUMENTS",
+                imgui.TableColumnFlags_.width_stretch,
+                320.0,
+
+            )
+            imgui.table_setup_column(
+
+                "RESULT",
+                imgui.TableColumnFlags_.width_fixed,
+                82.0,
+
+            )
+            imgui.table_setup_column(
+
+                "DURATION",
+                imgui.TableColumnFlags_.width_fixed,
+                88.0,
+
+            )
+            imgui.table_headers_row()
+            clipper = imgui.ListClipper()
+            clipper.begin(len(rows))
+
+            while clipper.step():
+
+                for index in range(clipper.display_start, clipper.display_end):
+
+                    event = rows[index]
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+                    imgui.text(f"{event.timestamp:.6f}")
+                    imgui.table_next_column()
+                    imgui.text(event.process)
+                    imgui.table_next_column()
+                    imgui.text(f"{event.pid} / {event.tid}")
+                    imgui.table_next_column()
+                    imgui.text(event.name)
+                    imgui.table_next_column()
+                    imgui.text(event.arguments_text())
+
+                    if imgui.is_item_hovered():
+
+                        imgui.set_tooltip(
+
+                            f"Decoded\n{event.arguments_text()}\n\n"
+                            f"Raw registers\n{event.raw_arguments_text()}"
+
+                        )
+
+                    imgui.table_next_column()
+                    imgui.text(event.result_text())
+                    imgui.table_next_column()
+                    imgui.text(
+
+                        "..."
+                        if event.duration_us is None
+                        else f"{event.duration_us:.1f} us"
+
+                    )
+
+            if self.syscall_auto_scroll and trace.received != self.syscall_rendered_count:
+
+                imgui.set_scroll_here_y(1.0)
+                self.syscall_rendered_count = trace.received
+
+            imgui.end_table()
+
+        _, self.syscall_auto_scroll = imgui.checkbox(
+
+            "Auto-scroll",
+            self.syscall_auto_scroll,
+
+        )
+        imgui.same_line()
+
+        if imgui.button("Clear"):
+
+            self.backend.clear_syscall_trace()
+            self._mark_syscall_trace_dirty()
+
+        imgui.same_line(self._right_x(184.0))
+        imgui.begin_disabled(not trace.events)
+
+        if imgui.button(f"{fa.ICON_FA_DOWNLOAD}  Export CSV", (104.0, 30.0)):
+
+            destination = (
+
+                self.root
+                / "runtime"
+                / "gui"
+                / "exports"
+                / f"syscalls-{datetime.now():%Y%m%d-%H%M%S}.csv"
+
+            )
+            self.file_dialog = pfd.save_file(
+
+                "Export syscall trace",
+                str(destination),
+
+            )
+            self.file_dialog_target = ("syscalls", "export")
+
+        imgui.end_disabled()
+        imgui.same_line()
+
+        if imgui.button("Close", (72.0, 30.0)):
+
+            self._close_modal()
+
+        imgui.end_popup()
+
+    def _start_syscall_trace(self,) -> None:
+
+        try:
+
+            category = RESEARCH_TOOL_BY_KEY["syscalls"].options[self.research_option]
+            self.backend.start_syscall_trace(
+
+                self.research_filter,
+                category,
+                self._mark_syscall_trace_dirty,
+
+            )
+            self._mark_syscall_trace_dirty()
+
+        except (RuntimeError, ValueError, OSError) as error:
+
+            self._toast(str(error), "error")
+
+    def _stop_syscall_trace(self,) -> None:
+
+        def worker() -> None:
+
+            self.backend.stop_syscall_trace()
+            self._mark_syscall_trace_dirty()
+
+        threading.Thread(
+
+            target=worker,
+            name="stop-syscall-trace",
+            daemon=True,
+
+        ).start()
+
+    def _mark_syscall_trace_dirty(self,) -> None:
+
+        self.syscall_trace_dirty = True
+
+    def _refresh_syscall_trace(self,) -> None:
+
+        now = time.monotonic()
+
+        if not self.syscall_trace_dirty or now - self.syscall_trace_refreshed_at < 0.1:
+
+            return
+
+        self.syscall_trace_dirty = False
+        self.syscall_trace = self.backend.syscall_trace_snapshot()
+        self.syscall_trace_refreshed_at = now
+
+    def _export_syscall_trace(self, destination: Path,) -> None:
+
+        try:
+
+            if destination.suffix.casefold() != ".csv":
+
+                destination = destination.with_suffix(".csv")
+
+            self.backend.export_syscall_trace(
+
+                destination,
+                list(self.syscall_trace.events),
+
+            )
+            self._toast(f"Trace exported to {destination}", "success")
+
+        except (OSError, RuntimeError) as error:
+
+            self._toast(f"Unable to export trace: {error}", "error")
 
     def _render_clear_activity_modal(self,) -> None:
 

@@ -124,7 +124,7 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "syscalls",
         "Syscall Tracing",
         "Analysis",
-        "Prepare process and syscall filters for a tracing stream.",
+        "Capture and decode Linux syscalls from the running HarmonyOS instance.",
         "Process",
         "All processes",
         "Category",
