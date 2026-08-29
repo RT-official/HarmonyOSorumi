@@ -16,6 +16,7 @@ from urllib.error import URLError
 import psutil
 
 from gui.store import DownloadRecord, GuiStore, InstanceRecord
+from gui.syscall_trace import SyscallEvent, TraceSnapshot, TracefsProvider
 from harmony.hdc import hdc_target
 from harmony.paths import ProjectPaths
 from harmony.qemu import HDC_HOST
@@ -57,6 +58,7 @@ class EmulatorBackend:
         self._hdc_status_checked_at = 0.0
         self._diagnostics_cache: dict[str, str] | None = None
         self._diagnostics_lock = threading.Lock()
+        self._syscall_trace: TracefsProvider | None = None
 
     @property
     def qemu_binary(self,) -> Path:
@@ -263,6 +265,8 @@ class EmulatorBackend:
 
     def stop(self, callback: OutputCallback,) -> None:
 
+        self.stop_syscall_trace()
+
         def completed(success: bool, output: str,) -> None:
 
             self.store.add_activity(
@@ -291,6 +295,81 @@ class EmulatorBackend:
     def shell(self, command: str, callback: OutputCallback,) -> None:
 
         self.run_cli(["shell", command], callback)
+
+    def start_syscall_trace(self, process_filter: str, category: str, on_change: Callable[[], None],) -> None:
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before tracing syscalls")
+
+        if not self.hdc_binary.is_file():
+
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        if self._syscall_trace is not None:
+
+            state = self._syscall_trace.snapshot().state
+
+            if state not in {"Stopped", "Failed"}:
+
+                raise RuntimeError("A syscall tracing session is already active")
+
+            self._syscall_trace.stop()
+
+        self._syscall_trace = TracefsProvider(
+
+            self.hdc_binary,
+            snapshot.hdc_port,
+            on_change=on_change,
+
+        )
+        self._syscall_trace.start(process_filter, category)
+
+    def syscall_trace_snapshot(self,) -> TraceSnapshot:
+
+        if self._syscall_trace is None:
+
+            return TraceSnapshot("Stopped", (), 0, 0, "")
+
+        return self._syscall_trace.snapshot()
+
+    def pause_syscall_trace(self,) -> None:
+
+        if self._syscall_trace is not None:
+
+            self._syscall_trace.pause()
+
+    def resume_syscall_trace(self,) -> None:
+
+        if self._syscall_trace is not None:
+
+            self._syscall_trace.resume()
+
+    def stop_syscall_trace(self,) -> None:
+
+        if self._syscall_trace is not None:
+
+            self._syscall_trace.stop()
+
+    def clear_syscall_trace(self,) -> None:
+
+        if self._syscall_trace is not None:
+
+            self._syscall_trace.clear()
+
+    def export_syscall_trace(self, destination: Path, events: list[SyscallEvent],) -> None:
+
+        if self._syscall_trace is None:
+
+            raise RuntimeError("No syscall tracing session is available")
+
+        self._syscall_trace.export_csv(destination, events)
+
+    def shutdown(self,) -> None:
+
+        self.stop_syscall_trace()
 
     def start_download(self, record: DownloadRecord, callback: ProgressCallback,) -> None:
         """Transfere uma imagem sem bloquear a thread responsável pela interface."""
