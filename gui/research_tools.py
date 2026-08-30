@@ -140,7 +140,7 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "memory",
         "Memory Inspector",
         "Analysis",
-        "Review process mappings and prepare memory region dumps.",
+        "Inspect process address spaces and extract readable memory regions.",
         "Process",
         "Process name or PID",
         "Permissions",
@@ -148,7 +148,7 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "Load Maps",
         ("START", "END", "PERMS", "SIZE", "OFFSET", "MODULE"),
         "No memory mappings",
-        "Process memory inspection is not connected in this preview.",
+        "Select a running process to inspect its address space.",
 
     ),
     ResearchToolSpec(
