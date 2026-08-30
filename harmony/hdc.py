@@ -38,6 +38,14 @@ ABILITY_IDENTIFIER_PATTERN = r"[A-Za-z0-9_.]+"
 NETWORK_INTERFACE = "eth0"
 NETWORK_GATEWAY = "10.0.2.2"
 UNLOCK_SWIPE_COMMAND = "uitest uiInput swipe 672 2400 672 500 1200"
+HDC_STALE_SESSION_ERRORS = (
+
+    "bind tartget session is dead",
+    "bind target session is dead",
+    "not match target founded",
+    "device not found or connected",
+
+)
 
 
 class HdcCommandError(RuntimeError):
@@ -64,7 +72,14 @@ def command_succeeded(result: subprocess.CompletedProcess[str]) -> bool:
 
     output = command_output(result).casefold()
 
-    return result.returncode == 0 and "[fail]" not in output and "error:" not in output
+    return (
+
+        result.returncode == 0
+        and "[fail]" not in output
+        and "error:" not in output
+        and "connect server failed" not in output
+
+    )
 
 
 def run_hdc(binary: Path, arguments: list[str], timeout: float | None = 20, capture_output: bool = True,) -> subprocess.CompletedProcess[str]:
@@ -100,6 +115,25 @@ def connect_hdc(binary: Path, port: int, timeout: float = 20,) -> None:
         raise HdcCommandError(f"[X] unable to connect HDC to {target}: {details}")
 
 
+def hdc_session_is_stale(result: subprocess.CompletedProcess[str],) -> bool:
+
+    output = command_output(result).casefold()
+
+    return any(message in output for message in HDC_STALE_SESSION_ERRORS)
+
+
+def restart_hdc_server(binary: Path, timeout: float = 10,) -> None:
+    """Reinicia o servidor oficial para descartar sessões de targets mortos."""
+
+    result = run_hdc(binary, ["start", "-r"], timeout=timeout)
+
+    if not command_succeeded(result):
+
+        details = command_output(result) or f"exit code {result.returncode}"
+
+        raise HdcCommandError(f"[X] unable to restart the HDC server: {details}")
+
+
 def wait_for_hdc(binary: Path, port: int, timeout: float, interval: float = 1,) -> None:
     """Aguarda o serviço HDC do guest aceitar uma conexão dentro do limite."""
 
@@ -114,6 +148,7 @@ def wait_for_hdc(binary: Path, port: int, timeout: float, interval: float = 1,) 
     target = hdc_target(port)
     deadline = time.monotonic() + timeout
     last_error: HdcCommandError | None = None
+    stale_session_recovered = False
 
     while True:
 
@@ -145,6 +180,13 @@ def wait_for_hdc(binary: Path, port: int, timeout: float, interval: float = 1,) 
 
                 return
 
+            if hdc_session_is_stale(probe) and not stale_session_recovered:
+
+                restart_hdc_server(binary, timeout=min(10, remaining))
+                stale_session_recovered = True
+
+                continue
+
             details = command_output(probe) or f"exit code {probe.returncode}"
             last_error = HdcCommandError(f"[X] HDC readiness probe failed: {details}")
 
@@ -172,6 +214,19 @@ def open_hdc_shell(binary: Path, port: int, command: list[str],) -> subprocess.C
         capture_output=not interactive,
 
     )
+
+    if hdc_session_is_stale(result):
+
+        restart_hdc_server(binary)
+        connect_hdc(binary, port)
+        result = run_hdc(
+
+            binary,
+            ["-t", hdc_target(port), "shell", *command],
+            timeout=None if interactive else 20,
+            capture_output=not interactive,
+
+        )
 
     if not command_succeeded(result):
 
@@ -212,6 +267,18 @@ def _transfer_hdc_file(binary: Path, port: int, operation: str, source: str, des
         timeout=timeout,
 
     )
+
+    if hdc_session_is_stale(result):
+
+        restart_hdc_server(binary)
+        connect_hdc(binary, port)
+        result = run_hdc(
+
+            binary,
+            ["-t", hdc_target(port), "file", operation, source, destination],
+            timeout=timeout,
+
+        )
 
     if not command_succeeded(result):
 
