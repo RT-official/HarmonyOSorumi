@@ -153,22 +153,6 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
     ),
     ResearchToolSpec(
 
-        "modules",
-        "Module Explorer",
-        "Analysis",
-        "Inspect loaded libraries, addresses and mapping permissions.",
-        "Process",
-        "Process name or PID",
-        "Type",
-        ("All modules", "Native", "Ark", "Anonymous"),
-        "Load Modules",
-        ("BASE", "END", "SIZE", "PERMS", "MODULE", "PATH"),
-        "No modules loaded",
-        "Module enumeration is not connected in this preview.",
-
-    ),
-    ResearchToolSpec(
-
         "crashes",
         "Crash Analyzer",
         "Analysis",
