@@ -15,6 +15,7 @@ from urllib.error import URLError
 
 import psutil
 
+from gui.memory_inspector import GuestProcess, MemoryInspectorProvider, MemoryMapSnapshot, MemoryRegion
 from gui.store import DownloadRecord, GuiStore, InstanceRecord
 from gui.syscall_trace import SyscallEvent, TraceSnapshot, TracefsProvider
 from harmony.hdc import hdc_target
@@ -58,6 +59,7 @@ class EmulatorBackend:
         self._hdc_status_checked_at = 0.0
         self._diagnostics_cache: dict[str, str] | None = None
         self._diagnostics_lock = threading.Lock()
+        self._memory_inspector: MemoryInspectorProvider | None = None
         self._syscall_trace: TracefsProvider | None = None
 
     @property
@@ -265,6 +267,7 @@ class EmulatorBackend:
 
     def stop(self, callback: OutputCallback,) -> None:
 
+        self._memory_inspector = None
         self.stop_syscall_trace()
 
         def completed(success: bool, output: str,) -> None:
@@ -295,6 +298,44 @@ class EmulatorBackend:
     def shell(self, command: str, callback: OutputCallback,) -> None:
 
         self.run_cli(["shell", command], callback)
+
+    def memory_inspector(self,) -> MemoryInspectorProvider:
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before inspecting memory")
+
+        if not self.hdc_binary.is_file():
+
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        if self._memory_inspector is None or self._memory_inspector.port != snapshot.hdc_port:
+
+            self._memory_inspector = MemoryInspectorProvider(self.hdc_binary, snapshot.hdc_port)
+
+        return self._memory_inspector
+
+    def memory_processes(self,) -> tuple[GuestProcess, ...]:
+
+        return self.memory_inspector().processes()
+
+    def load_memory_maps(self, query: str, processes: tuple[GuestProcess, ...],) -> MemoryMapSnapshot:
+
+        provider = self.memory_inspector()
+        process = provider.resolve_process(query, processes)
+
+        return provider.load_maps(process)
+
+    def dump_memory_region(self, snapshot: MemoryMapSnapshot, region: MemoryRegion, destination: Path,) -> Path:
+
+        return self.memory_inspector().dump_region(snapshot.process, region, destination)
+
+    @staticmethod
+    def export_memory_maps(destination: Path, snapshot: MemoryMapSnapshot,) -> Path:
+
+        return MemoryInspectorProvider.export_maps(destination, snapshot)
 
     def start_syscall_trace(self, process_filter: str, category: str, on_change: Callable[[], None],) -> None:
 
