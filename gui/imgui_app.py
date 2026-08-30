@@ -496,7 +496,7 @@ class HarmonyEmulatorApp:
 
         imgui.same_line(self._right_x(152.0))
 
-        if self._icon_button("\uf021", "Refresh", "refresh"):
+        if self._icon_button(fa.ICON_FA_SYNC, "Refresh", "refresh"):
 
             self._reload_data()
             self._request_status(force=True)
@@ -2811,7 +2811,7 @@ class HarmonyEmulatorApp:
 
         imgui.same_line()
 
-        if imgui.button(f"{fa.ICON_FA_REFRESH}  Refresh"):
+        if imgui.button(f"{fa.ICON_FA_SYNC}  Refresh"):
 
             self._load_log()
 
@@ -3283,7 +3283,7 @@ class HarmonyEmulatorApp:
         imgui.end_group()
         imgui.same_line()
 
-        if imgui.button(f"{fa.ICON_FA_REFRESH}  Processes", (112.0, 0.0)):
+        if imgui.button(f"{fa.ICON_FA_SYNC}  Processes", (112.0, 0.0)):
 
             self._load_memory_processes()
 
