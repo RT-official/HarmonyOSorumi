@@ -15,6 +15,7 @@ from urllib.error import URLError
 
 import psutil
 
+from gui.crash_analyzer import CrashAnalyzerProvider, CrashArtifact, CrashReport, CrashSnapshot
 from gui.memory_inspector import GuestProcess, MemoryInspectorProvider, MemoryMapSnapshot, MemoryRegion
 from gui.store import DownloadRecord, GuiStore, InstanceRecord
 from gui.syscall_trace import SyscallEvent, TraceSnapshot, TracefsProvider
@@ -59,6 +60,7 @@ class EmulatorBackend:
         self._hdc_status_checked_at = 0.0
         self._diagnostics_cache: dict[str, str] | None = None
         self._diagnostics_lock = threading.Lock()
+        self._crash_analyzer: CrashAnalyzerProvider | None = None
         self._memory_inspector: MemoryInspectorProvider | None = None
         self._syscall_trace: TracefsProvider | None = None
 
@@ -267,6 +269,7 @@ class EmulatorBackend:
 
     def stop(self, callback: OutputCallback,) -> None:
 
+        self._crash_analyzer = None
         self._memory_inspector = None
         self.stop_syscall_trace()
 
@@ -336,6 +339,41 @@ class EmulatorBackend:
     def export_memory_maps(destination: Path, snapshot: MemoryMapSnapshot,) -> Path:
 
         return MemoryInspectorProvider.export_maps(destination, snapshot)
+
+    def crash_analyzer(self,) -> CrashAnalyzerProvider:
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before scanning crash artifacts")
+
+        if not self.hdc_binary.is_file():
+
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        if self._crash_analyzer is None or self._crash_analyzer.port != snapshot.hdc_port:
+
+            self._crash_analyzer = CrashAnalyzerProvider(self.hdc_binary, snapshot.hdc_port)
+
+        return self._crash_analyzer
+
+    def scan_crashes(self,) -> CrashSnapshot:
+
+        return self.crash_analyzer().scan()
+
+    def load_crash_report(self, artifact: CrashArtifact,) -> CrashReport:
+
+        return self.crash_analyzer().load_report(artifact)
+
+    def receive_crash_artifact(self, artifact: CrashArtifact, destination: Path,) -> Path:
+
+        return self.crash_analyzer().receive_artifact(artifact, destination)
+
+    @staticmethod
+    def export_crash_index(destination: Path, snapshot: CrashSnapshot,) -> Path:
+
+        return CrashAnalyzerProvider.export_index(destination, snapshot)
 
     def start_syscall_trace(self, process_filter: str, category: str, on_change: Callable[[], None],) -> None:
 
