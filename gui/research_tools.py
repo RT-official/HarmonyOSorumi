@@ -156,15 +156,15 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "crashes",
         "Crash Analyzer",
         "Analysis",
-        "Collect and correlate crashes, tombstones and stack traces.",
+        "Collect and inspect FaultLogger, application and kernel crash artifacts.",
         "Process",
-        "Filter crash reports",
+        "Filter process, PID, signal or artifact",
         "Artifact",
         ("All artifacts", "Tombstone", "Kernel", "Application"),
         "Scan Crashes",
         ("TIME", "PROCESS", "PID", "SIGNAL", "THREAD", "ARTIFACT"),
         "No crash reports",
-        "Crash artifact collection is not connected in this preview.",
+        "No crash artifacts were found in the HarmonyOS fault directories.",
 
     ),
     ResearchToolSpec(

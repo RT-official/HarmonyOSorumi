@@ -16,6 +16,7 @@ from imgui_bundle import ImVec2, ImVec4, hello_imgui, icons_fontawesome_4 as fa,
 from imgui_bundle import portable_file_dialogs as pfd
 
 from gui.backend import EmulatorBackend, RuntimeSnapshot
+from gui.crash_analyzer import CrashArtifact, CrashReport, CrashSnapshot
 from gui.imgui_theme import apply_theme, palette
 from gui.memory_inspector import MAX_DUMP_SIZE, GuestProcess, MemoryMapSnapshot, MemoryRegion
 from gui.research_tools import RESEARCH_TOOL_BY_KEY, RESEARCH_TOOLS, ResearchToolSpec
@@ -175,6 +176,13 @@ class HarmonyEmulatorApp:
         self.memory_busy = False
         self.memory_error = ""
         self.memory_operation = ""
+        self.crash_snapshot: CrashSnapshot | None = None
+        self.crash_filtered: tuple[CrashArtifact, ...] = ()
+        self.crash_selected: CrashArtifact | None = None
+        self.crash_report: CrashReport | None = None
+        self.crash_busy = False
+        self.crash_error = ""
+        self.crash_operation = ""
         self.syscall_trace = self.backend.syscall_trace_snapshot()
         self.syscall_trace_dirty = False
         self.syscall_trace_refreshed_at = 0.0
@@ -2015,6 +2023,18 @@ class HarmonyEmulatorApp:
 
                 self._complete_memory_dump(*payload)
 
+            elif event == "crashes":
+
+                self._complete_crash_scan(*payload)
+
+            elif event == "crash-report":
+
+                self._complete_crash_report(*payload)
+
+            elif event == "crash-download":
+
+                self._complete_crash_download(*payload)
+
     def _run_backend(
 
         self,
@@ -2713,6 +2733,14 @@ class HarmonyEmulatorApp:
 
             self._dump_memory_region(Path(value))
 
+        elif isinstance(target, tuple) and target[0] == "crash-index":
+
+            self._export_crash_index(Path(value))
+
+        elif isinstance(target, tuple) and target[0] == "crash-artifact":
+
+            self._receive_crash_artifact(Path(value))
+
         elif isinstance(target, tuple):
 
             _form, key = target
@@ -3029,6 +3057,15 @@ class HarmonyEmulatorApp:
             self.memory_error = ""
             self._load_memory_processes()
 
+        elif key == "crashes":
+
+            self.crash_snapshot = None
+            self.crash_filtered = ()
+            self.crash_selected = None
+            self.crash_report = None
+            self.crash_error = ""
+            self._scan_crashes()
+
         self._open_modal(
 
             "Research Tool",
@@ -3051,6 +3088,12 @@ class HarmonyEmulatorApp:
         if spec.key == "memory":
 
             self._render_memory_inspector_modal(spec, instance)
+
+            return
+
+        if spec.key == "crashes":
+
+            self._render_crash_analyzer_modal(spec, instance)
 
             return
 
@@ -3770,6 +3813,561 @@ class HarmonyEmulatorApp:
         except (OSError, RuntimeError) as error:
 
             self._toast(f"Unable to export memory maps: {error}", "error")
+
+    def _render_crash_analyzer_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
+
+        if not self._begin_modal("Research Tool", (1040.0, 680.0)):
+
+            return
+
+        active = self._is_active(instance)
+        snapshot = self.crash_snapshot
+        selected = self.crash_selected
+        report = self.crash_report
+
+        imgui.text(spec.title)
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "Inspect FaultLogger reports, native tombstones and persistent kernel crash artifacts.",
+
+        )
+        imgui.begin_child(
+
+            "crash-summary",
+            (0.0, 64.0),
+            imgui.ChildFlags_.borders,
+
+        )
+        values = (
+
+            ("INSTANCE", instance.name),
+            ("ARTIFACTS", f"{len(snapshot.artifacts):,}" if snapshot is not None else "0"),
+            ("SOURCES", f"{len(snapshot.scanned_roots):,}" if snapshot is not None else "0"),
+            ("SELECTED", selected.kind if selected is not None else "None"),
+
+        )
+        summary_columns = 2 if imgui.get_content_region_avail().x < 820.0 else 4
+
+        if imgui.begin_table("crash-summary-values", summary_columns):
+
+            for index, (label, value) in enumerate(values):
+
+                if index % summary_columns == 0:
+
+                    imgui.table_next_row()
+
+                imgui.table_set_column_index(index % summary_columns)
+                imgui.text_colored(palette(self.dark)["muted"], label)
+                imgui.text(value)
+
+            imgui.end_table()
+
+        imgui.end_child()
+        imgui.begin_disabled(self.crash_busy or not active)
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], spec.filter_label.upper())
+        imgui.set_next_item_width(420.0)
+        changed, self.research_filter = imgui.input_text_with_hint(
+
+            "##crash-filter",
+            spec.filter_hint,
+            self.research_filter,
+
+        )
+
+        if changed:
+
+            self._filter_crashes(spec)
+
+        imgui.end_group()
+        imgui.same_line()
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], spec.option_label.upper())
+        imgui.set_next_item_width(180.0)
+        filter_changed, self.research_option = imgui.combo(
+
+            "##crash-kind",
+            self.research_option,
+            spec.options,
+
+        )
+
+        if filter_changed:
+
+            self._filter_crashes(spec)
+
+        imgui.end_group()
+        imgui.same_line()
+
+        if self._primary_button(f"{fa.ICON_FA_SEARCH}  Scan Crashes", (128.0, 0.0)):
+
+            self._scan_crashes()
+
+        imgui.end_disabled()
+
+        if not active:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                "Start this instance before scanning crash artifacts.",
+
+            )
+
+        elif self.crash_error:
+
+            imgui.text_colored(palette(self.dark)["error"], self.crash_error)
+
+        elif self.crash_busy:
+
+            imgui.text_colored(palette(self.dark)["muted"], self.crash_operation)
+
+        elif snapshot is not None:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                f"Showing {len(self.crash_filtered):,} of {len(snapshot.artifacts):,} artifacts",
+
+            )
+
+        else:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                "Scan the active instance for crash artifacts.",
+
+            )
+
+        if imgui.begin_table(
+
+            "crash-artifacts",
+            6,
+            TABLE_FLAGS,
+            (0.0, 210.0),
+
+        ):
+
+            imgui.table_setup_scroll_freeze(0, 1)
+            imgui.table_setup_column(
+
+                "TIME",
+                imgui.TableColumnFlags_.width_fixed,
+                150.0,
+
+            )
+            imgui.table_setup_column(
+
+                "PROCESS",
+                imgui.TableColumnFlags_.width_stretch,
+                210.0,
+
+            )
+            imgui.table_setup_column(
+
+                "PID",
+                imgui.TableColumnFlags_.width_fixed,
+                72.0,
+
+            )
+            imgui.table_setup_column(
+
+                "SIGNAL",
+                imgui.TableColumnFlags_.width_fixed,
+                92.0,
+
+            )
+            imgui.table_setup_column(
+
+                "THREAD",
+                imgui.TableColumnFlags_.width_stretch,
+                170.0,
+
+            )
+            imgui.table_setup_column(
+
+                "ARTIFACT",
+                imgui.TableColumnFlags_.width_stretch,
+                260.0,
+
+            )
+            imgui.table_headers_row()
+            clipper = imgui.ListClipper()
+            clipper.begin(len(self.crash_filtered))
+
+            while clipper.step():
+
+                for index in range(clipper.display_start, clipper.display_end):
+
+                    artifact = self.crash_filtered[index]
+                    is_selected = (
+
+                        selected is not None
+                        and artifact.remote_path == selected.remote_path
+
+                    )
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+                    clicked, _ = imgui.selectable(
+
+                        f"{artifact.timestamp}##crash-{index}",
+                        is_selected,
+                        imgui.SelectableFlags_.span_all_columns,
+
+                    )
+
+                    if clicked:
+
+                        self.crash_selected = artifact
+                        self.crash_report = None
+                        self._load_crash_report(artifact)
+
+                    imgui.table_next_column()
+                    imgui.text(artifact.process)
+                    imgui.table_next_column()
+                    imgui.text(str(artifact.pid or "-"))
+                    imgui.table_next_column()
+                    imgui.text(artifact.signal)
+                    imgui.table_next_column()
+                    imgui.text(artifact.thread)
+                    imgui.table_next_column()
+                    imgui.text(artifact.name)
+
+                    if imgui.is_item_hovered():
+
+                        imgui.set_tooltip(artifact.remote_path)
+
+            imgui.end_table()
+
+        if (
+
+            report is not None
+            and selected is not None
+            and report.artifact.remote_path == selected.remote_path
+
+        ):
+
+            status = (
+
+                f"{report.artifact.process}  |  PID {report.artifact.pid or '-'}  |  "
+                f"{report.artifact.signal}  |  {format_bytes(report.artifact.size)}"
+
+            )
+            imgui.text_colored(palette(self.dark)["muted"], status)
+
+            if report.truncated:
+
+                imgui.same_line()
+                imgui.text_colored(
+
+                    palette(self.dark)["warning"],
+                    "Preview truncated to 256 KB",
+
+                )
+
+            preview_height = max(
+
+                100.0,
+                min(160.0, imgui.get_content_region_avail().y - 42.0),
+
+            )
+            imgui.input_text_multiline(
+
+                "##crash-preview",
+                report.text,
+                (-1.0, preview_height),
+                imgui.InputTextFlags_.read_only,
+
+            )
+
+        else:
+
+            preview_height = max(
+
+                100.0,
+                min(160.0, imgui.get_content_region_avail().y - 42.0),
+
+            )
+            imgui.begin_child(
+
+                "crash-preview-empty",
+                (0.0, preview_height),
+                imgui.ChildFlags_.borders,
+
+            )
+            detail = (
+
+                "Select an artifact to load its report preview."
+                if snapshot and snapshot.artifacts
+                else spec.empty_detail
+
+            )
+            imgui.text_colored(palette(self.dark)["muted"], detail)
+            imgui.end_child()
+
+        imgui.begin_disabled(
+
+            snapshot is None
+            or not snapshot.artifacts
+            or self.crash_busy
+
+        )
+
+        if imgui.button(f"{fa.ICON_FA_DOWNLOAD}  Export Index", (112.0, 30.0)):
+
+            destination = (
+
+                self.root
+                / "runtime"
+                / "gui"
+                / "exports"
+                / "crash-artifacts.csv"
+
+            )
+            self.file_dialog = pfd.save_file(
+
+                "Export crash artifact index",
+                str(destination),
+
+            )
+            self.file_dialog_target = ("crash-index", "export")
+
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(selected is None or self.crash_busy)
+
+        if imgui.button(f"{fa.ICON_FA_SAVE}  Save Artifact", (118.0, 30.0)):
+
+            assert selected is not None
+            destination = (
+
+                self.root
+                / "runtime"
+                / "gui"
+                / "exports"
+                / selected.name
+
+            )
+            self.file_dialog = pfd.save_file(
+
+                "Save crash artifact",
+                str(destination),
+
+            )
+            self.file_dialog_target = ("crash-artifact", "save")
+
+        imgui.end_disabled()
+        imgui.same_line(self._right_x(78.0))
+
+        if imgui.button("Close", (78.0, 30.0)):
+
+            self._close_modal()
+
+        imgui.end_popup()
+
+    def _scan_crashes(self,) -> None:
+
+        if self.crash_busy:
+
+            return
+
+        self.crash_busy = True
+        self.crash_error = ""
+        self.crash_operation = "Scanning HarmonyOS crash directories..."
+
+        def worker() -> None:
+
+            try:
+
+                snapshot = self.backend.scan_crashes()
+                self.events.put(("crashes", (True, snapshot)))
+
+            except Exception as error:
+
+                self.events.put(("crashes", (False, str(error))))
+
+        threading.Thread(
+
+            target=worker,
+            name="crash-scan",
+            daemon=True,
+
+        ).start()
+
+    def _complete_crash_scan(self, success: bool, payload: Any,) -> None:
+
+        self.crash_busy = False
+
+        if not success:
+
+            self.crash_error = str(payload)
+
+            return
+
+        self.crash_snapshot = payload
+        self.crash_selected = None
+        self.crash_report = None
+        self._filter_crashes(RESEARCH_TOOL_BY_KEY["crashes"])
+
+        if payload.artifacts:
+
+            self.crash_selected = payload.artifacts[0]
+            self._load_crash_report(payload.artifacts[0])
+
+        else:
+
+            self._toast("No crash artifacts were found", "info")
+
+    def _filter_crashes(self, spec: ResearchToolSpec,) -> None:
+
+        if self.crash_snapshot is None:
+
+            self.crash_filtered = ()
+
+            return
+
+        kind = spec.options[self.research_option]
+        self.crash_filtered = tuple(
+
+            artifact
+            for artifact in self.crash_snapshot.artifacts
+            if artifact.matches(self.research_filter, kind)
+
+        )
+
+        if self.crash_selected not in self.crash_filtered:
+
+            self.crash_selected = None
+            self.crash_report = None
+
+    def _load_crash_report(self, artifact: CrashArtifact,) -> None:
+
+        if self.crash_busy:
+
+            return
+
+        self.crash_busy = True
+        self.crash_error = ""
+        self.crash_operation = f"Loading {artifact.name}..."
+
+        def worker() -> None:
+
+            try:
+
+                report = self.backend.load_crash_report(artifact)
+                self.events.put(("crash-report", (True, report)))
+
+            except Exception as error:
+
+                self.events.put(("crash-report", (False, str(error))))
+
+        threading.Thread(
+
+            target=worker,
+            name="crash-report",
+            daemon=True,
+
+        ).start()
+
+    def _complete_crash_report(self, success: bool, payload: Any,) -> None:
+
+        self.crash_busy = False
+
+        if not success:
+
+            self.crash_error = str(payload)
+
+            return
+
+        report: CrashReport = payload
+        self.crash_report = report
+        self.crash_selected = report.artifact
+
+        if self.crash_snapshot is not None:
+
+            self.crash_snapshot = CrashSnapshot(
+
+                tuple(
+
+                    report.artifact
+                    if artifact.remote_path == report.artifact.remote_path
+                    else artifact
+                    for artifact in self.crash_snapshot.artifacts
+
+                ),
+                self.crash_snapshot.scanned_roots,
+
+            )
+            self._filter_crashes(RESEARCH_TOOL_BY_KEY["crashes"])
+
+    def _receive_crash_artifact(self, destination: Path,) -> None:
+
+        if self.crash_busy or self.crash_selected is None:
+
+            return
+
+        artifact = self.crash_selected
+        self.crash_busy = True
+        self.crash_error = ""
+        self.crash_operation = f"Receiving {artifact.name}..."
+
+        def worker() -> None:
+
+            try:
+
+                result = self.backend.receive_crash_artifact(artifact, destination)
+                self.events.put(("crash-download", (True, result)))
+
+            except Exception as error:
+
+                self.events.put(("crash-download", (False, str(error))))
+
+        threading.Thread(
+
+            target=worker,
+            name="crash-download",
+            daemon=True,
+
+        ).start()
+
+    def _complete_crash_download(self, success: bool, payload: Any,) -> None:
+
+        self.crash_busy = False
+
+        if not success:
+
+            self.crash_error = str(payload)
+            self._toast(f"Unable to save crash artifact: {payload}", "error")
+
+            return
+
+        self._toast(f"Crash artifact saved to {payload}", "success")
+
+    def _export_crash_index(self, destination: Path,) -> None:
+
+        if self.crash_snapshot is None:
+
+            return
+
+        try:
+
+            if destination.suffix.casefold() != ".csv":
+
+                destination = destination.with_suffix(".csv")
+
+            result = self.backend.export_crash_index(
+
+                destination,
+                self.crash_snapshot,
+
+            )
+            self._toast(f"Crash artifact index exported to {result}", "success")
+
+        except (OSError, RuntimeError) as error:
+
+            self._toast(f"Unable to export crash artifact index: {error}", "error")
 
     def _render_syscall_trace_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 
