@@ -16,6 +16,7 @@ from urllib.error import URLError
 import psutil
 
 from gui.crash_analyzer import CrashAnalyzerProvider, CrashArtifact, CrashReport, CrashSnapshot
+from gui.kernel_events import KernelEvent, KernelEventProvider, KernelEventSnapshot
 from gui.memory_inspector import GuestProcess, MemoryInspectorProvider, MemoryMapSnapshot, MemoryRegion
 from gui.store import DownloadRecord, GuiStore, InstanceRecord
 from gui.syscall_trace import SyscallEvent, TraceSnapshot, TracefsProvider
@@ -61,6 +62,7 @@ class EmulatorBackend:
         self._diagnostics_cache: dict[str, str] | None = None
         self._diagnostics_lock = threading.Lock()
         self._crash_analyzer: CrashAnalyzerProvider | None = None
+        self._kernel_events: KernelEventProvider | None = None
         self._memory_inspector: MemoryInspectorProvider | None = None
         self._syscall_trace: TracefsProvider | None = None
 
@@ -271,6 +273,7 @@ class EmulatorBackend:
 
         self._crash_analyzer = None
         self._memory_inspector = None
+        self.stop_kernel_events()
         self.stop_syscall_trace()
 
         def completed(success: bool, output: str,) -> None:
@@ -375,6 +378,77 @@ class EmulatorBackend:
 
         return CrashAnalyzerProvider.export_index(destination, snapshot)
 
+    def start_kernel_events(self, process_filter: str, category: str, on_change: Callable[[], None],) -> None:
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before monitoring kernel events")
+
+        if not self.hdc_binary.is_file():
+
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        if self._kernel_events is not None:
+
+            state = self._kernel_events.snapshot().state
+
+            if state not in {"Stopped", "Failed"}:
+
+                raise RuntimeError("A kernel event monitoring session is already active")
+
+            self._kernel_events.stop()
+
+        self._kernel_events = KernelEventProvider(
+
+            self.hdc_binary,
+            snapshot.hdc_port,
+            on_change=on_change,
+
+        )
+        self._kernel_events.start(process_filter, category)
+
+    def kernel_event_snapshot(self,) -> KernelEventSnapshot:
+
+        if self._kernel_events is None:
+
+            return KernelEventSnapshot("Stopped", (), 0, 0, (), "")
+
+        return self._kernel_events.snapshot()
+
+    def pause_kernel_events(self,) -> None:
+
+        if self._kernel_events is not None:
+
+            self._kernel_events.pause()
+
+    def resume_kernel_events(self,) -> None:
+
+        if self._kernel_events is not None:
+
+            self._kernel_events.resume()
+
+    def stop_kernel_events(self,) -> None:
+
+        if self._kernel_events is not None:
+
+            self._kernel_events.stop()
+
+    def clear_kernel_events(self,) -> None:
+
+        if self._kernel_events is not None:
+
+            self._kernel_events.clear()
+
+    def export_kernel_events(self, destination: Path, events: list[KernelEvent],) -> Path:
+
+        if self._kernel_events is None:
+
+            raise RuntimeError("No kernel event monitoring session is available")
+
+        return self._kernel_events.export_csv(destination, events)
+
     def start_syscall_trace(self, process_filter: str, category: str, on_change: Callable[[], None],) -> None:
 
         snapshot = self.runtime_snapshot()
@@ -448,6 +522,7 @@ class EmulatorBackend:
 
     def shutdown(self,) -> None:
 
+        self.stop_kernel_events()
         self.stop_syscall_trace()
 
     def start_download(self, record: DownloadRecord, callback: ProgressCallback,) -> None:
