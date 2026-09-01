@@ -172,15 +172,15 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "kernel-events",
         "Kernel Event Monitor",
         "Analysis",
-        "Observe process, memory, IPC and driver-related events.",
+        "Stream process, memory, Binder IPC and driver tracepoints from the guest kernel.",
         "Event",
-        "Filter events or PIDs",
+        "Filter event, process or PID",
         "Category",
         ("All events", "Process", "Memory", "IPC", "Driver"),
         "Start Monitor",
         ("TIME", "CPU", "PID", "CATEGORY", "EVENT", "DETAIL"),
         "No kernel events",
-        "Kernel event collection is not connected in this preview.",
+        "Start a tracefs monitoring session to collect kernel events.",
 
     ),
     ResearchToolSpec(
