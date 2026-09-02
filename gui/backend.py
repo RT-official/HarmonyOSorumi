@@ -18,6 +18,7 @@ import psutil
 from gui.crash_analyzer import CrashAnalyzerProvider, CrashArtifact, CrashReport, CrashSnapshot
 from gui.kernel_events import KernelEvent, KernelEventProvider, KernelEventSnapshot
 from gui.memory_inspector import GuestProcess, MemoryInspectorProvider, MemoryMapSnapshot, MemoryRegion
+from gui.qemu_devices import QemuDeviceProvider, QemuDeviceSnapshot
 from gui.store import DownloadRecord, GuiStore, InstanceRecord
 from gui.syscall_trace import SyscallEvent, TraceSnapshot, TracefsProvider
 from harmony.hdc import hdc_target
@@ -40,6 +41,7 @@ class RuntimeSnapshot:
     pid: int | None = None
     config: str = ""
     hdc_port: int = 8711
+    qmp_port: int = 9711
     bootstrap: str = "Stopped"
     cpu_percent: float = 0.0
     memory_bytes: int = 0
@@ -64,6 +66,7 @@ class EmulatorBackend:
         self._crash_analyzer: CrashAnalyzerProvider | None = None
         self._kernel_events: KernelEventProvider | None = None
         self._memory_inspector: MemoryInspectorProvider | None = None
+        self._qemu_devices: QemuDeviceProvider | None = None
         self._syscall_trace: TracefsProvider | None = None
 
     @property
@@ -203,6 +206,7 @@ class EmulatorBackend:
             pid=state.pid,
             config=str(state.config_path),
             hdc_port=state.hdc_port,
+            qmp_port=state.qmp_port,
             bootstrap="Preparing" if bootstrap_process_is_running(state) else "Ready",
             cpu_percent=cpu_percent,
             memory_bytes=memory_bytes,
@@ -273,6 +277,7 @@ class EmulatorBackend:
 
         self._crash_analyzer = None
         self._memory_inspector = None
+        self._qemu_devices = None
         self.stop_kernel_events()
         self.stop_syscall_trace()
 
@@ -342,6 +347,25 @@ class EmulatorBackend:
     def export_memory_maps(destination: Path, snapshot: MemoryMapSnapshot,) -> Path:
 
         return MemoryInspectorProvider.export_maps(destination, snapshot)
+
+    def inspect_qemu_devices(self,) -> QemuDeviceSnapshot:
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before inspecting QEMU devices")
+
+        if self._qemu_devices is None or self._qemu_devices.port != snapshot.qmp_port:
+
+            self._qemu_devices = QemuDeviceProvider(snapshot.qmp_port)
+
+        return self._qemu_devices.inspect()
+
+    @staticmethod
+    def export_qemu_devices(destination: Path, snapshot: QemuDeviceSnapshot,) -> Path:
+
+        return QemuDeviceProvider.export_snapshot(destination, snapshot)
 
     def crash_analyzer(self,) -> CrashAnalyzerProvider:
 
