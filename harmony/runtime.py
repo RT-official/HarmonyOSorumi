@@ -12,7 +12,7 @@ from pathlib import Path
 
 from harmony.device import DeviceImages, MachineOptions
 from harmony.paths import ProjectPaths
-from harmony.qemu import HDC_HOST, HDC_HOST_PORT, build_qemu_command
+from harmony.qemu import HDC_HOST, HDC_HOST_PORT, QMP_HOST, build_qemu_command, qmp_port_for_hdc
 from harmony.state import RuntimeState, load_runtime_state, save_runtime_state
 
 
@@ -309,6 +309,24 @@ def require_hdc_port_available(port: int) -> None:
         raise RuntimePreparationError(f"[X] HDC host port is unavailable: {HDC_HOST}:{port}") from error
 
 
+def require_qmp_port_available(port: int) -> None:
+    """Garante que o endpoint privado do monitor ainda pode ser reservado."""
+
+    try:
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+
+            if os.name != "nt":
+
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+            probe.bind((QMP_HOST, port))
+
+    except OSError as error:
+
+        raise RuntimePreparationError(f"[X] QMP host port is unavailable: {QMP_HOST}:{port}") from error
+
+
 def windows_qemu_environment(environment: dict[str, str]) -> dict[str, str]:
 
     configured_root = environment.get("MSYS2_ROOT")
@@ -470,6 +488,8 @@ def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, opt
         raise RuntimePreparationError(f"[X] HarmonyOS is already running with PID {active.pid}")
 
     require_hdc_port_available(hdc_port)
+    qmp_port = qmp_port_for_hdc(hdc_port)
+    require_qmp_port_available(qmp_port)
 
     command = build_qemu_command(
 
@@ -478,6 +498,7 @@ def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, opt
         options,
         paths.serial_log,
         hdc_port,
+        qmp_port,
 
     )
     creation_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0,)
@@ -509,6 +530,7 @@ def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, opt
         pid=process.pid,
         config_path=config_path.expanduser().resolve(),
         hdc_port=hdc_port,
+        qmp_port=qmp_port,
 
     )
 

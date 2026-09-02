@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from harmony.qemu import qmp_port_for_hdc
+
 
 @dataclass(frozen=True, slots=True)
 class RuntimeState:
@@ -15,6 +17,7 @@ class RuntimeState:
     pid: int
     config_path: Path
     hdc_port: int
+    qmp_port: int
     bootstrap_pid: int | None = None
 
 
@@ -52,6 +55,7 @@ def load_runtime_state(path: Path) -> RuntimeState | None:
     pid = content.get("pid")
     config = content.get("config")
     hdc_port = content.get("hdc_port")
+    qmp_port = content.get("qmp_port")
     bootstrap_pid = content.get("bootstrap_pid")
 
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
@@ -70,6 +74,20 @@ def load_runtime_state(path: Path) -> RuntimeState | None:
 
         raise RuntimeStateError(f"[X] invalid HDC port in runtime state: {hdc_port}")
 
+    # Estados criados antes do Device Inspector não armazenam o endpoint QMP.
+    # A mesma regra usada no boot permite reabri-los sem invalidar o runtime.
+    if qmp_port is None:
+
+        qmp_port = qmp_port_for_hdc(hdc_port)
+
+    if (
+        not isinstance(qmp_port, int)
+        or isinstance(qmp_port, bool)
+        or not 1 <= qmp_port <= 65535
+    ):
+
+        raise RuntimeStateError(f"[X] invalid QMP port in runtime state: {qmp_port}")
+
     if bootstrap_pid is not None and (
 
         not isinstance(bootstrap_pid, int)
@@ -85,6 +103,7 @@ def load_runtime_state(path: Path) -> RuntimeState | None:
         pid=pid,
         config_path=Path(config),
         hdc_port=hdc_port,
+        qmp_port=qmp_port,
         bootstrap_pid=bootstrap_pid,
 
     )
@@ -105,6 +124,7 @@ def save_runtime_state(path: Path, state: RuntimeState) -> None:
             "pid": state.pid,
             "config": str(state.config_path),
             "hdc_port": state.hdc_port,
+            "qmp_port": state.qmp_port,
             "bootstrap_pid": state.bootstrap_pid,
 
         },

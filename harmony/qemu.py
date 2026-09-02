@@ -28,6 +28,25 @@ DISK_ORDER = (
 HDC_HOST = "127.0.0.1"
 HDC_HOST_PORT = 8711
 HDC_GUEST_PORT = 5555
+QMP_HOST = "127.0.0.1"
+QMP_PORT_OFFSET = 1000
+
+def qmp_port_for_hdc(hdc_port: int) -> int:
+    """
+    Deriva uma porta estável para o QMP a partir da porta reservada ao HDC.
+    O deslocamento mantém os dois serviços separados sem adicionar outra
+    opção obrigatória à configuração de cada instância.
+    """
+
+    if not 1 <= hdc_port <= 65535:
+
+        raise ValueError(f"[X] invalid HDC host port: {hdc_port}")
+
+    if hdc_port <= 65535 - QMP_PORT_OFFSET:
+
+        return hdc_port + QMP_PORT_OFFSET
+
+    return hdc_port - QMP_PORT_OFFSET
 
 def build_disk_arguments(images: DeviceImages) -> list[str]:
     """
@@ -122,6 +141,25 @@ def build_serial_arguments(log_path: Path) -> list[str]:
     ]
 
 
+def build_qmp_arguments(qmp_port: int) -> list[str]:
+    """
+    Expõe o QEMU Machine Protocol somente no loopback do host.
+    Este canal permite inspecionar o estado interno do QEMU sem reativar o
+    monitor interativo que permanece desabilitado na janela do emulador.
+    """
+
+    if not 1 <= qmp_port <= 65535:
+
+        raise ValueError(f"[X] invalid QMP host port: {qmp_port}")
+
+    return [
+
+        "-qmp",
+        f"tcp:{QMP_HOST}:{qmp_port},server=on,wait=off",
+
+    ]
+
+
 def build_network_arguments(hdc_port: int = HDC_HOST_PORT) -> list[str]:
     """
     Conecta o adaptador esperado pelo guest ao backend de rede do usuário.
@@ -150,6 +188,7 @@ def build_qemu_command(
     options: MachineOptions,
     serial_log: Path,
     hdc_port: int = HDC_HOST_PORT,
+    qmp_port: int | None = None,
 ) -> list[str]:
     """
     Reúne as partes do comando sem iniciar processos ou alterar o filesystem.
@@ -162,6 +201,7 @@ def build_qemu_command(
         *build_machine_arguments(images, options),
         *build_display_arguments(),
         *build_serial_arguments(serial_log),
+        *build_qmp_arguments(qmp_port if qmp_port is not None else qmp_port_for_hdc(hdc_port)),
         *build_network_arguments(hdc_port),
         *build_disk_arguments(images),
 

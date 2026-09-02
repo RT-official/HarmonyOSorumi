@@ -23,7 +23,7 @@ from harmony.hdc import (
 from harmony.host import UnsupportedHostError
 from harmony.paths import ProjectPaths
 from harmony.preflight import check_runtime_requirements
-from harmony.qemu import HDC_HOST, HDC_HOST_PORT
+from harmony.qemu import HDC_HOST, HDC_HOST_PORT, QMP_HOST
 from harmony.runtime import (
 
     RuntimePreparationError,
@@ -118,6 +118,7 @@ def command_status(arguments: argparse.Namespace) -> int:
     print(f"[OK] HarmonyOS is running with QEMU PID {state.pid}")
     print(f"Configuration: {state.config_path}")
     print(f"HDC: {HDC_HOST}:{state.hdc_port}")
+    print(f"QMP: {QMP_HOST}:{state.qmp_port}")
 
     if state.bootstrap_pid is None:
 
