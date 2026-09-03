@@ -20,6 +20,7 @@ from gui.crash_analyzer import CrashArtifact, CrashReport, CrashSnapshot
 from gui.imgui_theme import apply_theme, palette
 from gui.kernel_events import KernelEventSnapshot
 from gui.memory_inspector import MAX_DUMP_SIZE, GuestProcess, MemoryMapSnapshot, MemoryRegion
+from gui.qemu_devices import QemuDevice, QemuDeviceSnapshot
 from gui.research_tools import RESEARCH_TOOL_BY_KEY, RESEARCH_TOOLS, ResearchToolSpec
 from gui.store import DownloadRecord, GuiStore, InstanceRecord, instance_identifier
 from harmony.config import load_device_images, write_device_config
@@ -189,6 +190,11 @@ class HarmonyEmulatorApp:
         self.kernel_events_refreshed_at = 0.0
         self.kernel_events_auto_scroll = True
         self.kernel_events_rendered_count = 0
+        self.qemu_device_snapshot: QemuDeviceSnapshot | None = None
+        self.qemu_devices_filtered: tuple[QemuDevice, ...] = ()
+        self.qemu_device_selected: QemuDevice | None = None
+        self.qemu_devices_busy = False
+        self.qemu_devices_error = ""
         self.syscall_trace = self.backend.syscall_trace_snapshot()
         self.syscall_trace_dirty = False
         self.syscall_trace_refreshed_at = 0.0
@@ -2042,6 +2048,10 @@ class HarmonyEmulatorApp:
 
                 self._complete_crash_download(*payload)
 
+            elif event == "qemu-devices":
+
+                self._complete_qemu_devices(*payload)
+
     def _run_backend(
 
         self,
@@ -2752,6 +2762,10 @@ class HarmonyEmulatorApp:
 
             self._export_kernel_events(Path(value))
 
+        elif isinstance(target, tuple) and target[0] == "qemu-devices":
+
+            self._export_qemu_devices(Path(value))
+
         elif isinstance(target, tuple):
 
             _form, key = target
@@ -3082,6 +3096,17 @@ class HarmonyEmulatorApp:
             self.kernel_events = self.backend.kernel_event_snapshot()
             self.kernel_events_rendered_count = len(self.kernel_events.events)
 
+        elif key == "qemu-devices":
+
+            self.qemu_device_snapshot = None
+            self.qemu_devices_filtered = ()
+            self.qemu_device_selected = None
+            self.qemu_devices_error = ""
+
+            if self._is_active(instance):
+
+                self._refresh_qemu_devices()
+
         self._open_modal(
 
             "Research Tool",
@@ -3116,6 +3141,12 @@ class HarmonyEmulatorApp:
         if spec.key == "kernel-events":
 
             self._render_kernel_event_modal(spec, instance)
+
+            return
+
+        if spec.key == "qemu-devices":
+
+            self._render_qemu_device_modal(spec, instance)
 
             return
 
@@ -4708,6 +4739,374 @@ class HarmonyEmulatorApp:
         except (OSError, RuntimeError) as error:
 
             self._toast(f"Unable to export kernel events: {error}", "error")
+
+    def _render_qemu_device_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
+
+        if not self._begin_modal("Research Tool", (1080.0, 700.0)):
+
+            return
+
+        active = self._is_active(instance)
+        snapshot = self.qemu_device_snapshot
+        selected = self.qemu_device_selected
+
+        imgui.text(spec.title)
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "Inspect emulated PCI and VirtIO devices through the private QEMU Machine Protocol endpoint.",
+
+        )
+        imgui.begin_child(
+
+            "qemu-device-summary",
+            (0.0, 72.0),
+            imgui.ChildFlags_.borders,
+
+        )
+        values = (
+
+            ("INSTANCE", instance.name),
+            ("QEMU", snapshot.version if snapshot is not None else "-"),
+            (
+
+                "RUNTIME",
+                snapshot.status
+                if snapshot is not None
+                else "Running"
+                if active
+                else "Stopped",
+
+            ),
+            ("DEVICES", f"{len(snapshot.devices):,}" if snapshot is not None else "0"),
+
+        )
+        summary_columns = 2 if imgui.get_content_region_avail().x < 820.0 else 4
+
+        if imgui.begin_table("qemu-device-summary-values", summary_columns):
+
+            for index, (label, value) in enumerate(values):
+
+                if index % summary_columns == 0:
+
+                    imgui.table_next_row()
+
+                imgui.table_set_column_index(index % summary_columns)
+                imgui.text_colored(palette(self.dark)["muted"], label)
+
+                if label == "RUNTIME":
+
+                    self._status_text(value)
+
+                else:
+
+                    imgui.text(value)
+
+            imgui.end_table()
+
+        imgui.end_child()
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], spec.filter_label.upper())
+        imgui.set_next_item_width(430.0)
+        changed, self.research_filter = imgui.input_text_with_hint(
+
+            "##qemu-device-filter",
+            spec.filter_hint,
+            self.research_filter,
+
+        )
+
+        if changed:
+
+            self._filter_qemu_devices(spec)
+
+        imgui.end_group()
+        imgui.same_line()
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], spec.option_label.upper())
+        imgui.set_next_item_width(180.0)
+        changed, self.research_option = imgui.combo(
+
+            "##qemu-device-bus",
+            self.research_option,
+            spec.options,
+
+        )
+
+        if changed:
+
+            self._filter_qemu_devices(spec)
+
+        imgui.end_group()
+        imgui.same_line()
+
+        if self._primary_button(
+
+            f"{fa.ICON_FA_SYNC}  Refresh",
+            (112.0, 0.0),
+            disabled=self.qemu_devices_busy or not active,
+
+        ):
+
+            self._refresh_qemu_devices()
+
+        if not active:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                "Start this instance before inspecting QEMU devices.",
+
+            )
+
+        elif self.qemu_devices_error:
+
+            imgui.text_colored(palette(self.dark)["error"], self.qemu_devices_error)
+
+        elif self.qemu_devices_busy:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                "Querying the QEMU device tree and runtime counters...",
+
+            )
+
+        elif snapshot is not None:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                f"Showing {len(self.qemu_devices_filtered):,} of {len(snapshot.devices):,} devices",
+
+            )
+
+        table_height = min(250.0, max(180.0, imgui.get_content_region_avail().y * 0.48))
+
+        if imgui.begin_table(
+
+            "qemu-device-results",
+            6,
+            TABLE_FLAGS,
+            (0.0, table_height),
+
+        ):
+
+            imgui.table_setup_scroll_freeze(0, 1)
+            imgui.table_setup_column("DEVICE", imgui.TableColumnFlags_.width_stretch, 260.0)
+            imgui.table_setup_column("BUS", imgui.TableColumnFlags_.width_fixed, 92.0)
+            imgui.table_setup_column("STATE", imgui.TableColumnFlags_.width_fixed, 82.0)
+            imgui.table_setup_column("QUEUES", imgui.TableColumnFlags_.width_fixed, 92.0)
+            imgui.table_setup_column("IRQS", imgui.TableColumnFlags_.width_fixed, 100.0)
+            imgui.table_setup_column("ACTIVITY", imgui.TableColumnFlags_.width_stretch, 220.0)
+            imgui.table_headers_row()
+            clipper = imgui.ListClipper()
+            clipper.begin(len(self.qemu_devices_filtered))
+
+            while clipper.step():
+
+                for index in range(clipper.display_start, clipper.display_end):
+
+                    device = self.qemu_devices_filtered[index]
+                    is_selected = (
+
+                        selected is not None
+                        and device.address == selected.address
+
+                    )
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+                    clicked, _ = imgui.selectable(
+
+                        f"{device.name}##qemu-device-{index}",
+                        is_selected,
+                        imgui.SelectableFlags_.span_all_columns,
+
+                    )
+
+                    if clicked:
+
+                        self.qemu_device_selected = device
+
+                    if imgui.is_item_hovered():
+
+                        imgui.set_tooltip(device.address)
+
+                    imgui.table_next_column()
+                    imgui.text(device.bus)
+                    imgui.table_next_column()
+                    imgui.text(device.state)
+                    imgui.table_next_column()
+                    imgui.text(device.queues)
+                    imgui.table_next_column()
+                    imgui.text(device.irqs)
+                    imgui.table_next_column()
+                    imgui.text(device.activity)
+
+            imgui.end_table()
+
+        selected = self.qemu_device_selected
+
+        if selected is not None:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                f"{selected.name}  |  {selected.address}  |  {selected.bus}",
+
+            )
+            imgui.input_text_multiline(
+
+                "##qemu-device-details",
+                selected.details,
+                (-1.0, max(96.0, imgui.get_content_region_avail().y - 42.0)),
+                imgui.InputTextFlags_.read_only,
+
+            )
+
+        else:
+
+            imgui.begin_child(
+
+                "qemu-device-empty",
+                (0.0, max(96.0, imgui.get_content_region_avail().y - 42.0)),
+                imgui.ChildFlags_.borders,
+
+            )
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                spec.empty_detail
+                if snapshot is not None
+                else "Refresh the active instance to load its QEMU devices.",
+
+            )
+            imgui.end_child()
+
+        imgui.begin_disabled(snapshot is None or self.qemu_devices_busy)
+
+        if imgui.button(f"{fa.ICON_FA_DOWNLOAD}  Export Snapshot", (132.0, 30.0)):
+
+            destination = (
+
+                self.root
+                / "runtime"
+                / "gui"
+                / "exports"
+                / f"qemu-devices-{datetime.now():%Y%m%d-%H%M%S}.json"
+
+            )
+            self.file_dialog = pfd.save_file(
+
+                "Export QEMU device snapshot",
+                str(destination),
+
+            )
+            self.file_dialog_target = ("qemu-devices", "export")
+
+        imgui.end_disabled()
+        imgui.same_line(self._right_x(78.0))
+
+        if imgui.button("Close", (78.0, 30.0)):
+
+            self._close_modal()
+
+        imgui.end_popup()
+
+    def _refresh_qemu_devices(self,) -> None:
+
+        if self.qemu_devices_busy:
+
+            return
+
+        self.qemu_devices_busy = True
+        self.qemu_devices_error = ""
+
+        def worker() -> None:
+
+            try:
+
+                snapshot = self.backend.inspect_qemu_devices()
+                self.events.put(("qemu-devices", (True, snapshot)))
+
+            except Exception as error:
+
+                self.events.put(("qemu-devices", (False, str(error))))
+
+        threading.Thread(
+
+            target=worker,
+            name="qemu-device-inspector",
+            daemon=True,
+
+        ).start()
+
+    def _complete_qemu_devices(self, success: bool, payload: Any,) -> None:
+
+        self.qemu_devices_busy = False
+
+        if not success:
+
+            self.qemu_devices_error = str(payload)
+
+            return
+
+        self.qemu_device_snapshot = payload
+        self._filter_qemu_devices(RESEARCH_TOOL_BY_KEY["qemu-devices"])
+        self.qemu_device_selected = (
+
+            self.qemu_devices_filtered[0]
+            if self.qemu_devices_filtered
+            else None
+
+        )
+
+    def _filter_qemu_devices(self, spec: ResearchToolSpec,) -> None:
+
+        if self.qemu_device_snapshot is None:
+
+            self.qemu_devices_filtered = ()
+
+            return
+
+        bus = spec.options[self.research_option]
+        self.qemu_devices_filtered = tuple(
+
+            device
+            for device in self.qemu_device_snapshot.devices
+            if device.matches(self.research_filter, bus)
+
+        )
+
+        if self.qemu_device_selected not in self.qemu_devices_filtered:
+
+            self.qemu_device_selected = (
+
+                self.qemu_devices_filtered[0]
+                if self.qemu_devices_filtered
+                else None
+
+            )
+
+    def _export_qemu_devices(self, destination: Path,) -> None:
+
+        if self.qemu_device_snapshot is None:
+
+            return
+
+        try:
+
+            result = self.backend.export_qemu_devices(
+
+                destination,
+                self.qemu_device_snapshot,
+
+            )
+            self._toast(f"QEMU device snapshot exported to {result}", "success")
+
+        except (OSError, RuntimeError) as error:
+
+            self._toast(f"Unable to export QEMU device snapshot: {error}", "error")
 
     def _render_syscall_trace_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 
