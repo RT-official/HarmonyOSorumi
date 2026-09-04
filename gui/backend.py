@@ -21,6 +21,7 @@ from gui.memory_inspector import GuestProcess, MemoryInspectorProvider, MemoryMa
 from gui.qemu_devices import QemuDeviceProvider, QemuDeviceSnapshot
 from gui.store import DownloadRecord, GuiStore, InstanceRecord
 from gui.syscall_trace import SyscallEvent, TraceSnapshot, TracefsProvider
+from gui.system_properties import SystemPropertyProvider, SystemPropertySnapshot
 from harmony.hdc import hdc_target
 from harmony.paths import ProjectPaths
 from harmony.qemu import HDC_HOST
@@ -68,6 +69,7 @@ class EmulatorBackend:
         self._memory_inspector: MemoryInspectorProvider | None = None
         self._qemu_devices: QemuDeviceProvider | None = None
         self._syscall_trace: TracefsProvider | None = None
+        self._system_properties: SystemPropertyProvider | None = None
 
     @property
     def qemu_binary(self,) -> Path:
@@ -278,6 +280,7 @@ class EmulatorBackend:
         self._crash_analyzer = None
         self._memory_inspector = None
         self._qemu_devices = None
+        self._system_properties = None
         self.stop_kernel_events()
         self.stop_syscall_trace()
 
@@ -366,6 +369,34 @@ class EmulatorBackend:
     def export_qemu_devices(destination: Path, snapshot: QemuDeviceSnapshot,) -> Path:
 
         return QemuDeviceProvider.export_snapshot(destination, snapshot)
+
+    def load_system_properties(self,) -> SystemPropertySnapshot:
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before loading system properties")
+
+        if not self.hdc_binary.is_file():
+
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        if self._system_properties is None or self._system_properties.port != snapshot.hdc_port:
+
+            self._system_properties = SystemPropertyProvider(
+
+                self.hdc_binary,
+                snapshot.hdc_port,
+
+            )
+
+        return self._system_properties.load()
+
+    @staticmethod
+    def export_system_properties(destination: Path, snapshot: SystemPropertySnapshot,) -> Path:
+
+        return SystemPropertyProvider.export_csv(destination, snapshot)
 
     def crash_analyzer(self,) -> CrashAnalyzerProvider:
 
