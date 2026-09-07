@@ -212,7 +212,7 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "Load Properties",
         ("NAMESPACE", "KEY", "VALUE", "SOURCE"),
         "No properties loaded",
-        "System property enumeration is not connected in this preview.",
+        "No system properties were returned by the active guest.",
 
     ),
     ResearchToolSpec(
