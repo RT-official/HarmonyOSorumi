@@ -220,15 +220,15 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "recording",
         "Screen Recording and Input",
         "Workflow",
-        "Record the display and prepare repeatable input sequences.",
+        "Capture display snapshots and prepare repeatable input sequences.",
         "Event",
         "Filter recorded input",
         "Mode",
         ("Touch and keyboard", "Touch only", "Keyboard only"),
         "Start Recording",
-        ("TIME", "TYPE", "ACTION", "COORDINATES", "STATE"),
+        ("ORDER", "TYPE", "ACTION", "COORDINATES", "DURATION", "STATE"),
         "No recording session",
-        "Display recording and input capture are not connected in this preview.",
+        "No input operations were returned by the active recording session.",
 
     ),
     ResearchToolSpec(

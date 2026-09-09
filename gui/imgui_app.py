@@ -17,6 +17,7 @@ from imgui_bundle import portable_file_dialogs as pfd
 
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.crash_analyzer import CrashArtifact, CrashReport, CrashSnapshot
+from gui.input_recording import InputEvent, RecordingSnapshot
 from gui.imgui_theme import apply_theme, palette
 from gui.kernel_events import KernelEventSnapshot
 from gui.memory_inspector import MAX_DUMP_SIZE, GuestProcess, MemoryMapSnapshot, MemoryRegion
@@ -200,6 +201,13 @@ class HarmonyEmulatorApp:
         self.properties_filtered: tuple[SystemProperty, ...] = ()
         self.properties_busy = False
         self.properties_error = ""
+        self.input_recording = self.backend.input_recording_snapshot()
+        self.input_recording_dirty = False
+        self.input_recording_refreshed_at = 0.0
+        self.input_events_filtered: tuple[InputEvent, ...] = ()
+        self.input_event_selected: InputEvent | None = None
+        self.input_operation_busy = False
+        self.input_error = ""
         self.syscall_trace = self.backend.syscall_trace_snapshot()
         self.syscall_trace_dirty = False
         self.syscall_trace_refreshed_at = 0.0
@@ -308,6 +316,7 @@ class HarmonyEmulatorApp:
 
         self._drain_events()
         self._refresh_kernel_events()
+        self._refresh_input_recording()
         self._refresh_syscall_trace()
         self._poll_file_dialog()
         self._request_status()
@@ -2061,6 +2070,10 @@ class HarmonyEmulatorApp:
 
                 self._complete_system_properties(*payload)
 
+            elif event == "input-operation":
+
+                self._complete_input_operation(*payload)
+
     def _run_backend(
 
         self,
@@ -2301,7 +2314,23 @@ class HarmonyEmulatorApp:
 
         if opened is False:
 
+            payload = self.modal_payload
+
+            if (
+
+                name == "Research Tool"
+                and isinstance(payload, tuple)
+                and bool(payload)
+                and isinstance(payload[0], ResearchToolSpec)
+                and payload[0].key == "recording"
+                and self.input_recording.state in {"Starting", "Running", "Stopping"}
+
+            ):
+
+                self._stop_input_recording()
+
             self.modal_name = None
+            self.modal_payload = None
 
         return visible
 
@@ -2779,6 +2808,14 @@ class HarmonyEmulatorApp:
 
             self._export_system_properties(Path(value))
 
+        elif isinstance(target, tuple) and target[0] == "input-recording":
+
+            self._export_input_recording(Path(value))
+
+        elif isinstance(target, tuple) and target[0] == "screen-capture":
+
+            self._capture_screen(Path(value))
+
         elif isinstance(target, tuple):
 
             _form, key = target
@@ -3130,6 +3167,13 @@ class HarmonyEmulatorApp:
 
                 self._load_system_properties()
 
+        elif key == "recording":
+
+            self.input_recording = self.backend.input_recording_snapshot()
+            self.input_events_filtered = self.input_recording.events
+            self.input_event_selected = None
+            self.input_error = ""
+
         self._open_modal(
 
             "Research Tool",
@@ -3176,6 +3220,12 @@ class HarmonyEmulatorApp:
         if spec.key == "properties":
 
             self._render_system_property_modal(spec, instance)
+
+            return
+
+        if spec.key == "recording":
+
+            self._render_input_recording_modal(spec, instance)
 
             return
 
@@ -5444,6 +5494,487 @@ class HarmonyEmulatorApp:
                 return item.value
 
         return "Unknown"
+
+    def _render_input_recording_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
+
+        if not self._begin_modal("Research Tool", (1120.0, 720.0)):
+
+            return
+
+        active = self._is_active(instance)
+        snapshot = self.input_recording
+        recording = snapshot.state in {"Starting", "Running", "Stopping"}
+        session = f"{len(snapshot.events):,} events"
+
+        if recording:
+
+            session = f"{session}  |  {snapshot.elapsed:.1f} s"
+
+        imgui.text(spec.title)
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "Capture guest input with uitest, replay supported actions and save display snapshots.",
+
+        )
+        imgui.begin_child(
+
+            "input-recording-summary",
+            (0.0, 72.0),
+            imgui.ChildFlags_.borders,
+
+        )
+        values = (
+
+            ("INSTANCE", instance.name),
+            ("PROVIDER", "uitest uiRecord / uiInput"),
+            ("STATE", snapshot.state),
+            ("SESSION", session),
+
+        )
+        summary_columns = 2 if imgui.get_content_region_avail().x < 820.0 else 4
+
+        if imgui.begin_table("input-recording-summary-values", summary_columns):
+
+            for index, (label, value) in enumerate(values):
+
+                if index % summary_columns == 0:
+
+                    imgui.table_next_row()
+
+                imgui.table_set_column_index(index % summary_columns)
+                imgui.text_colored(palette(self.dark)["muted"], label)
+
+                if label == "STATE":
+
+                    self._status_text(value)
+
+                else:
+
+                    imgui.text(value)
+
+            imgui.end_table()
+
+        imgui.end_child()
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], spec.filter_label.upper())
+        imgui.set_next_item_width(300.0)
+        changed, self.research_filter = imgui.input_text_with_hint(
+
+            "##input-event-filter",
+            "Filter action, coordinates or target",
+            self.research_filter,
+
+        )
+        imgui.end_group()
+        imgui.same_line()
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], spec.option_label.upper())
+        imgui.set_next_item_width(180.0)
+        mode_changed, self.research_option = imgui.combo(
+
+            "##input-recording-mode",
+            self.research_option,
+            spec.options,
+
+        )
+        imgui.end_group()
+
+        if changed or mode_changed:
+
+            self._filter_input_events(spec)
+
+        imgui.same_line()
+
+        if not recording:
+
+            if self._primary_button(
+
+                f"{fa.ICON_FA_CIRCLE}  Start Recording",
+                (142.0, 0.0),
+                disabled=not active or self.input_operation_busy,
+
+            ):
+
+                self._start_input_recording()
+
+        elif imgui.button(f"{fa.ICON_FA_STOP}  Stop", (84.0, 0.0)):
+
+            self._stop_input_recording()
+
+        imgui.same_line()
+        imgui.begin_disabled(not active or recording or self.input_operation_busy)
+
+        if imgui.button(f"{fa.ICON_FA_CAMERA}  Capture", (94.0, 0.0)):
+
+            destination = (
+
+                self.root
+                / "runtime"
+                / "gui"
+                / "captures"
+                / f"screen-{datetime.now():%Y%m%d-%H%M%S}.png"
+
+            )
+            self.file_dialog = pfd.save_file(
+
+                "Save HarmonyOS screen capture",
+                str(destination),
+
+            )
+            self.file_dialog_target = ("screen-capture", "save")
+
+        imgui.end_disabled()
+
+        if not active and not recording:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                "Start this instance before recording input.",
+
+            )
+
+        elif snapshot.error or self.input_error:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                snapshot.error or self.input_error,
+
+            )
+
+        elif recording:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                "Interact with the guest and press Stop to load the recorded operations.",
+
+            )
+
+        else:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                f"Showing {len(self.input_events_filtered):,} of {len(snapshot.events):,} recorded operations",
+
+            )
+
+        table_height = max(250.0, imgui.get_content_region_avail().y - 112.0)
+
+        if imgui.begin_table(
+
+            "input-recording-results",
+            6,
+            TABLE_FLAGS,
+            (0.0, table_height),
+
+        ):
+
+            imgui.table_setup_scroll_freeze(0, 1)
+            imgui.table_setup_column("ORDER", imgui.TableColumnFlags_.width_fixed, 86.0)
+            imgui.table_setup_column("TYPE", imgui.TableColumnFlags_.width_fixed, 88.0)
+            imgui.table_setup_column("ACTION", imgui.TableColumnFlags_.width_fixed, 112.0)
+            imgui.table_setup_column("COORDINATES", imgui.TableColumnFlags_.width_fixed, 180.0)
+            imgui.table_setup_column("DURATION", imgui.TableColumnFlags_.width_fixed, 92.0)
+            imgui.table_setup_column("STATE", imgui.TableColumnFlags_.width_stretch, 260.0)
+            imgui.table_headers_row()
+            clipper = imgui.ListClipper()
+            clipper.begin(len(self.input_events_filtered))
+
+            while clipper.step():
+
+                for index in range(clipper.display_start, clipper.display_end):
+
+                    event = self.input_events_filtered[index]
+                    selected = self.input_event_selected == event
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+
+                    if imgui.selectable(
+
+                        f"#{event.sequence:05d}##input-event-{event.sequence}",
+                        selected,
+                        imgui.SelectableFlags_.span_all_columns,
+
+                    )[0]:
+
+                        self.input_event_selected = event
+
+                    imgui.table_next_column()
+                    imgui.text(event.kind)
+                    imgui.table_next_column()
+                    imgui.text(event.action)
+                    imgui.table_next_column()
+                    imgui.text(event.coordinates)
+                    imgui.table_next_column()
+                    imgui.text(f"{event.duration_ms:.1f} ms")
+                    imgui.table_next_column()
+                    imgui.text(event.state)
+
+            imgui.end_table()
+
+        selected = self.input_event_selected
+        imgui.begin_disabled(self.input_operation_busy or not self.input_events_filtered or recording)
+
+        if imgui.button(f"{fa.ICON_FA_RETWEET}  Replay Filtered", (126.0, 30.0)):
+
+            self._replay_input_events(list(self.input_events_filtered))
+
+        imgui.same_line()
+        imgui.begin_disabled(selected is None)
+
+        if imgui.button(f"{fa.ICON_FA_PLAY}  Replay Selected", (126.0, 30.0)) and selected is not None:
+
+            self._replay_input_events([selected])
+
+        imgui.end_disabled()
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(recording or self.input_operation_busy)
+
+        if imgui.button("Clear", (64.0, 30.0)):
+
+            self.backend.clear_input_recording()
+            self.input_event_selected = None
+            self._mark_input_recording_dirty()
+
+        imgui.end_disabled()
+        imgui.same_line(self._right_x(184.0))
+        imgui.begin_disabled(not snapshot.events or recording or self.input_operation_busy)
+
+        if imgui.button(f"{fa.ICON_FA_DOWNLOAD}  Export JSON", (108.0, 30.0)):
+
+            destination = (
+
+                self.root
+                / "runtime"
+                / "gui"
+                / "exports"
+                / f"input-{datetime.now():%Y%m%d-%H%M%S}.json"
+
+            )
+            self.file_dialog = pfd.save_file(
+
+                "Export input recording",
+                str(destination),
+
+            )
+            self.file_dialog_target = ("input-recording", "export")
+
+        imgui.end_disabled()
+        imgui.same_line()
+
+        if imgui.button("Close", (72.0, 30.0)):
+
+            if recording:
+
+                self._stop_input_recording()
+
+            self._close_modal()
+
+        imgui.end_popup()
+
+    def _start_input_recording(self,) -> None:
+
+        try:
+
+            self.input_error = ""
+            self.input_event_selected = None
+            self.backend.start_input_recording(self._mark_input_recording_dirty)
+            self._mark_input_recording_dirty()
+
+        except (OSError, RuntimeError) as error:
+
+            self.input_error = str(error)
+
+    def _stop_input_recording(self,) -> None:
+
+        if self.input_operation_busy:
+
+            return
+
+        self.input_operation_busy = True
+
+        def worker() -> None:
+
+            try:
+
+                self.backend.stop_input_recording()
+                self.events.put(("input-operation", (True, "Recording stopped", None)))
+
+            except Exception as error:
+
+                self.events.put(
+
+                    (
+
+                        "input-operation",
+                        (False, "Unable to stop recording", str(error)),
+
+                    )
+
+                )
+
+        threading.Thread(
+
+            target=worker,
+            name="stop-input-recording",
+            daemon=True,
+
+        ).start()
+
+    def _replay_input_events(self, events: list[InputEvent],) -> None:
+
+        if self.input_operation_busy:
+
+            return
+
+        self.input_operation_busy = True
+
+        def worker() -> None:
+
+            try:
+
+                count = self.backend.replay_input_events(events)
+                self.events.put(
+
+                    (
+
+                        "input-operation",
+                        (True, f"Replayed {count} input events", count),
+
+                    )
+
+                )
+
+            except Exception as error:
+
+                self.events.put(
+
+                    (
+
+                        "input-operation",
+                        (False, "Unable to replay input", str(error)),
+
+                    )
+
+                )
+
+        threading.Thread(
+
+            target=worker,
+            name="replay-input-recording",
+            daemon=True,
+
+        ).start()
+
+    def _capture_screen(self, destination: Path,) -> None:
+
+        if self.input_operation_busy:
+
+            return
+
+        self.input_operation_busy = True
+
+        def worker() -> None:
+
+            try:
+
+                path = self.backend.capture_screen(destination)
+                self.events.put(
+
+                    (
+
+                        "input-operation",
+                        (True, f"Screen captured to {path}", path),
+
+                    )
+
+                )
+
+            except Exception as error:
+
+                self.events.put(
+
+                    (
+
+                        "input-operation",
+                        (False, "Unable to capture screen", str(error)),
+
+                    )
+
+                )
+
+        threading.Thread(
+
+            target=worker,
+            name="capture-harmony-screen",
+            daemon=True,
+
+        ).start()
+
+    def _complete_input_operation(self, success: bool, message: str, payload: Any,) -> None:
+
+        self.input_operation_busy = False
+        self.input_error = "" if success else str(payload)
+        self._mark_input_recording_dirty()
+        self._toast(
+
+            message if success else f"{message}: {payload}",
+            "success" if success else "error",
+
+        )
+
+    def _filter_input_events(self, spec: ResearchToolSpec,) -> None:
+
+        mode = spec.options[self.research_option]
+        self.input_events_filtered = tuple(
+
+            event
+            for event in self.input_recording.events
+            if event.matches(self.research_filter, mode)
+
+        )
+
+        if self.input_event_selected not in self.input_events_filtered:
+
+            self.input_event_selected = None
+
+    def _mark_input_recording_dirty(self,) -> None:
+
+        self.input_recording_dirty = True
+
+    def _refresh_input_recording(self,) -> None:
+
+        now = time.monotonic()
+
+        if not self.input_recording_dirty or now - self.input_recording_refreshed_at < 0.1:
+
+            return
+
+        self.input_recording_dirty = False
+        self.input_recording = self.backend.input_recording_snapshot()
+        self.input_recording_refreshed_at = now
+        self._filter_input_events(RESEARCH_TOOL_BY_KEY["recording"])
+
+    def _export_input_recording(self, destination: Path,) -> None:
+
+        try:
+
+            result = self.backend.export_input_recording(
+
+                destination,
+                list(self.input_recording.events),
+
+            )
+            self._toast(f"Input recording exported to {result}", "success")
+
+        except (OSError, RuntimeError) as error:
+
+            self._toast(f"Unable to export input recording: {error}", "error")
 
     def _render_syscall_trace_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 
