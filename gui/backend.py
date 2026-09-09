@@ -16,6 +16,7 @@ from urllib.error import URLError
 import psutil
 
 from gui.crash_analyzer import CrashAnalyzerProvider, CrashArtifact, CrashReport, CrashSnapshot
+from gui.input_recording import InputEvent, InputRecordingProvider, RecordingSnapshot
 from gui.kernel_events import KernelEvent, KernelEventProvider, KernelEventSnapshot
 from gui.memory_inspector import GuestProcess, MemoryInspectorProvider, MemoryMapSnapshot, MemoryRegion
 from gui.qemu_devices import QemuDeviceProvider, QemuDeviceSnapshot
@@ -65,6 +66,7 @@ class EmulatorBackend:
         self._diagnostics_cache: dict[str, str] | None = None
         self._diagnostics_lock = threading.Lock()
         self._crash_analyzer: CrashAnalyzerProvider | None = None
+        self._input_recording: InputRecordingProvider | None = None
         self._kernel_events: KernelEventProvider | None = None
         self._memory_inspector: MemoryInspectorProvider | None = None
         self._qemu_devices: QemuDeviceProvider | None = None
@@ -281,6 +283,7 @@ class EmulatorBackend:
         self._memory_inspector = None
         self._qemu_devices = None
         self._system_properties = None
+        self.stop_input_recording()
         self.stop_kernel_events()
         self.stop_syscall_trace()
 
@@ -397,6 +400,72 @@ class EmulatorBackend:
     def export_system_properties(destination: Path, snapshot: SystemPropertySnapshot,) -> Path:
 
         return SystemPropertyProvider.export_csv(destination, snapshot)
+
+    def input_recording(self, on_change: Callable[[], None] | None = None,) -> InputRecordingProvider:
+        """Relaciona o gravador ao endpoint HDC pertencente à instância ativa."""
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before recording input")
+
+        if not self.hdc_binary.is_file():
+
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        if self._input_recording is None or self._input_recording.port != snapshot.hdc_port:
+
+            self._input_recording = InputRecordingProvider(
+
+                self.hdc_binary,
+                snapshot.hdc_port,
+                on_change=on_change,
+
+            )
+
+        elif on_change is not None:
+
+            self._input_recording.on_change = on_change
+
+        return self._input_recording
+
+    def start_input_recording(self, on_change: Callable[[], None],) -> None:
+
+        self.input_recording(on_change).start()
+
+    def input_recording_snapshot(self,) -> RecordingSnapshot:
+
+        if self._input_recording is None:
+
+            return RecordingSnapshot("Stopped", (), 0.0, "")
+
+        return self._input_recording.snapshot()
+
+    def stop_input_recording(self,) -> None:
+
+        if self._input_recording is not None:
+
+            self._input_recording.stop()
+
+    def clear_input_recording(self,) -> None:
+
+        if self._input_recording is not None:
+
+            self._input_recording.clear()
+
+    def replay_input_events(self, events: list[InputEvent],) -> int:
+
+        return self.input_recording().replay(events)
+
+    def capture_screen(self, destination: Path,) -> Path:
+
+        return self.input_recording().capture_screen(destination)
+
+    @staticmethod
+    def export_input_recording(destination: Path, events: list[InputEvent],) -> Path:
+
+        return InputRecordingProvider.export_json(destination, events)
 
     def crash_analyzer(self,) -> CrashAnalyzerProvider:
 
@@ -577,6 +646,7 @@ class EmulatorBackend:
 
     def shutdown(self,) -> None:
 
+        self.stop_input_recording()
         self.stop_kernel_events()
         self.stop_syscall_trace()
 
