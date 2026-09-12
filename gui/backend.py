@@ -20,6 +20,7 @@ from gui.input_recording import InputEvent, InputRecordingProvider, RecordingSna
 from gui.kernel_events import KernelEvent, KernelEventProvider, KernelEventSnapshot
 from gui.memory_inspector import GuestProcess, MemoryInspectorProvider, MemoryMapSnapshot, MemoryRegion
 from gui.qemu_devices import QemuDeviceProvider, QemuDeviceSnapshot
+from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspace, ResearchWorkspaceSnapshot
 from gui.store import DownloadRecord, GuiStore, InstanceRecord
 from gui.syscall_trace import SyscallEvent, TraceSnapshot, TracefsProvider
 from gui.system_properties import SystemPropertyProvider, SystemPropertySnapshot
@@ -70,6 +71,7 @@ class EmulatorBackend:
         self._kernel_events: KernelEventProvider | None = None
         self._memory_inspector: MemoryInspectorProvider | None = None
         self._qemu_devices: QemuDeviceProvider | None = None
+        self._research_workspace = ResearchWorkspace(self.root)
         self._syscall_trace: TracefsProvider | None = None
         self._system_properties: SystemPropertyProvider | None = None
 
@@ -466,6 +468,64 @@ class EmulatorBackend:
     def export_input_recording(destination: Path, events: list[InputEvent],) -> Path:
 
         return InputRecordingProvider.export_json(destination, events)
+
+    def research_workspace(self,) -> ResearchWorkspaceSnapshot:
+        """Carrega sessões e artefatos sem depender do runtime do guest."""
+
+        return self._research_workspace.snapshot()
+
+    def create_research_session(self, name: str, description: str, tags: str, instance_id: str,) -> ResearchSession:
+
+        return self._research_workspace.create_session(
+
+            name,
+            description,
+            tags,
+            instance_id,
+
+        )
+
+    def delete_research_session(self, session: ResearchSession,) -> None:
+
+        self._research_workspace.delete_session(session)
+
+    def import_research_artifact(self, session: ResearchSession, source: Path, kind: str, tags: str,) -> ResearchArtifact:
+
+        return self._research_workspace.import_artifact(
+
+            session,
+            source,
+            kind,
+            tags,
+
+        )
+
+    def add_research_note(self, session: ResearchSession, title: str, content: str, tags: str,) -> ResearchArtifact:
+
+        return self._research_workspace.add_note(
+
+            session,
+            title,
+            content,
+            tags,
+
+        )
+
+    def delete_research_artifact(self, artifact: ResearchArtifact,) -> None:
+
+        self._research_workspace.delete_artifact(artifact)
+
+    def research_artifact_path(self, artifact: ResearchArtifact,) -> Path:
+
+        return self._research_workspace.artifact_path(artifact)
+
+    def research_session_directory(self, session: ResearchSession,) -> Path:
+
+        return self._research_workspace.session_directory(session)
+
+    def export_research_manifest(self, session: ResearchSession, destination: Path,) -> Path:
+
+        return self._research_workspace.export_manifest(session, destination)
 
     def crash_analyzer(self,) -> CrashAnalyzerProvider:
 
