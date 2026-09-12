@@ -256,11 +256,11 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "Artifact",
         "Search workspace artifacts",
         "Type",
-        ("All artifacts", "Logs", "Dumps", "Captures", "Notes"),
+        ("All artifacts", "Logs", "Dumps", "Captures", "Screenshots", "Notes"),
         "New Session",
         ("ARTIFACT", "TYPE", "SOURCE", "SIZE", "CREATED", "TAGS"),
         "No research session",
-        "Workspace artifact management is not connected in this preview.",
+        "Create a session to organize local research artifacts.",
 
     ),
 

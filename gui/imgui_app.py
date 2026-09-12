@@ -22,6 +22,7 @@ from gui.imgui_theme import apply_theme, palette
 from gui.kernel_events import KernelEventSnapshot
 from gui.memory_inspector import MAX_DUMP_SIZE, GuestProcess, MemoryMapSnapshot, MemoryRegion
 from gui.qemu_devices import QemuDevice, QemuDeviceSnapshot
+from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspaceSnapshot
 from gui.research_tools import RESEARCH_TOOL_BY_KEY, RESEARCH_TOOLS, ResearchToolSpec
 from gui.store import DownloadRecord, GuiStore, InstanceRecord, instance_identifier
 from gui.system_properties import SystemProperty, SystemPropertySnapshot
@@ -208,6 +209,15 @@ class HarmonyEmulatorApp:
         self.input_event_selected: InputEvent | None = None
         self.input_operation_busy = False
         self.input_error = ""
+        self.workspace_snapshot = ResearchWorkspaceSnapshot((), ())
+        self.workspace_session_index = -1
+        self.workspace_artifacts: tuple[ResearchArtifact, ...] = ()
+        self.workspace_selected: ResearchArtifact | None = None
+        self.workspace_mode = ""
+        self.workspace_form: dict[str, str] = {}
+        self.workspace_import_tags = ""
+        self.workspace_busy = False
+        self.workspace_error = ""
         self.syscall_trace = self.backend.syscall_trace_snapshot()
         self.syscall_trace_dirty = False
         self.syscall_trace_refreshed_at = 0.0
@@ -2074,6 +2084,10 @@ class HarmonyEmulatorApp:
 
                 self._complete_input_operation(*payload)
 
+            elif event == "workspace-import":
+
+                self._complete_workspace_import(*payload)
+
     def _run_backend(
 
         self,
@@ -2816,6 +2830,14 @@ class HarmonyEmulatorApp:
 
             self._capture_screen(Path(value))
 
+        elif isinstance(target, tuple) and target[0] == "workspace-import":
+
+            self._import_workspace_artifact(Path(value))
+
+        elif isinstance(target, tuple) and target[0] == "workspace-manifest":
+
+            self._export_workspace_manifest(Path(value))
+
         elif isinstance(target, tuple):
 
             _form, key = target
@@ -3174,6 +3196,10 @@ class HarmonyEmulatorApp:
             self.input_event_selected = None
             self.input_error = ""
 
+        elif key == "workspace":
+
+            self._load_research_workspace(instance.id)
+
         self._open_modal(
 
             "Research Tool",
@@ -3226,6 +3252,12 @@ class HarmonyEmulatorApp:
         if spec.key == "recording":
 
             self._render_input_recording_modal(spec, instance)
+
+            return
+
+        if spec.key == "workspace":
+
+            self._render_research_workspace_modal(spec, instance)
 
             return
 
@@ -5975,6 +6007,783 @@ class HarmonyEmulatorApp:
         except (OSError, RuntimeError) as error:
 
             self._toast(f"Unable to export input recording: {error}", "error")
+
+    def _render_research_workspace_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
+
+        if not self._begin_modal("Research Tool", (1160.0, 740.0)):
+
+            return
+
+        session = self._current_workspace_session()
+        session_artifacts = tuple(
+
+            artifact
+            for artifact in self.workspace_snapshot.artifacts
+            if session is not None and artifact.session_id == session.id
+
+        )
+        total_size = sum(artifact.size for artifact in session_artifacts)
+
+        imgui.text(spec.title)
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "Keep copied research artifacts and notes together in persistent local sessions.",
+
+        )
+        imgui.begin_child(
+
+            "workspace-summary",
+            (0.0, 72.0),
+            imgui.ChildFlags_.borders,
+
+        )
+        values = (
+
+            ("INSTANCE", instance.name),
+            ("SESSIONS", str(len(self.workspace_snapshot.sessions))),
+            ("ARTIFACTS", str(len(session_artifacts))),
+            ("USED SPACE", format_bytes(total_size)),
+
+        )
+
+        if imgui.begin_table("workspace-summary-values", 4):
+
+            imgui.table_next_row()
+
+            for index, (label, value) in enumerate(values):
+
+                imgui.table_set_column_index(index)
+                imgui.text_colored(palette(self.dark)["muted"], label)
+                imgui.text(value)
+
+            imgui.end_table()
+
+        imgui.end_child()
+
+        left_width = 258.0
+        imgui.begin_child(
+
+            "workspace-sessions",
+            (left_width, -48.0),
+            imgui.ChildFlags_.borders,
+
+        )
+        imgui.text("Research sessions")
+        imgui.same_line(self._right_x(64.0))
+
+        if imgui.button(f"{fa.ICON_FA_PLUS}  New", (64.0, 0.0)):
+
+            self.workspace_mode = "new-session"
+            self.workspace_form = {
+
+                "name": "",
+                "description": "",
+                "tags": "",
+
+            }
+            self.workspace_error = ""
+
+        imgui.separator()
+
+        for index, item in enumerate(self.workspace_snapshot.sessions):
+
+            selected = index == self.workspace_session_index
+
+            if imgui.selectable(
+
+                f"{item.name}##workspace-session-{item.id}",
+                selected,
+
+            )[0]:
+
+                self.workspace_session_index = index
+                self.workspace_selected = None
+                self.workspace_mode = ""
+                self.workspace_error = ""
+                self._filter_workspace_artifacts(spec)
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                timestamp(item.updated_at),
+
+            )
+
+        if not self.workspace_snapshot.sessions:
+
+            imgui.text_colored(palette(self.dark)["muted"], "No sessions yet")
+
+        if session is not None:
+
+            imgui.separator()
+
+            if session.description:
+
+                imgui.text_wrapped(session.description)
+
+            if session.tags:
+
+                imgui.text_colored(palette(self.dark)["muted"], session.tags)
+
+        imgui.end_child()
+        imgui.same_line()
+
+        imgui.begin_child(
+
+            "workspace-artifacts",
+            (0.0, -48.0),
+            imgui.ChildFlags_.borders,
+
+        )
+
+        if self.workspace_mode == "new-session":
+
+            self._render_workspace_session_form(instance)
+
+        elif self.workspace_mode == "new-note":
+
+            self._render_workspace_note_form()
+
+        elif self.workspace_mode == "delete-session" and session is not None:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                f"Delete {session.name} and all copied artifacts?",
+
+            )
+
+            if self._primary_button("Delete Session", (126.0, 30.0)):
+
+                self._delete_workspace_session(session)
+
+            imgui.same_line()
+
+            if imgui.button("Cancel", (78.0, 30.0)):
+
+                self.workspace_mode = ""
+
+            imgui.separator()
+
+        elif self.workspace_mode == "delete-artifact" and self.workspace_selected is not None:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                f"Remove {self.workspace_selected.name} from this workspace?",
+
+            )
+
+            if self._primary_button("Remove Artifact", (132.0, 30.0)):
+
+                self._delete_workspace_artifact(self.workspace_selected)
+
+            imgui.same_line()
+
+            if imgui.button("Cancel", (78.0, 30.0)):
+
+                self.workspace_mode = ""
+
+            imgui.separator()
+
+        imgui.begin_disabled(session is None or self.workspace_busy)
+        filter_width = max(220.0, imgui.get_content_region_avail().x - 520.0)
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], "ARTIFACT")
+        imgui.set_next_item_width(filter_width)
+        changed, self.research_filter = imgui.input_text_with_hint(
+
+            "##workspace-filter",
+            spec.filter_hint,
+            self.research_filter,
+
+        )
+        imgui.end_group()
+        imgui.same_line()
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], "TYPE")
+        imgui.set_next_item_width(150.0)
+        kind_changed, self.research_option = imgui.combo(
+
+            "##workspace-kind",
+            self.research_option,
+            spec.options,
+
+        )
+        imgui.end_group()
+        imgui.same_line()
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], "IMPORT TAGS")
+        imgui.set_next_item_width(150.0)
+        _, self.workspace_import_tags = imgui.input_text_with_hint(
+
+            "##workspace-import-tags",
+            "Optional tags",
+            self.workspace_import_tags,
+
+        )
+        imgui.end_group()
+
+        if changed or kind_changed:
+
+            self._filter_workspace_artifacts(spec)
+
+        imgui.same_line()
+        imgui.begin_group()
+        imgui.text(" ")
+
+        if imgui.button(f"{fa.ICON_FA_PLUS}  Import", (88.0, 0.0)):
+
+            self.file_dialog = pfd.open_file("Import research artifact")
+            self.file_dialog_target = ("workspace-import", "artifact")
+
+        imgui.same_line()
+
+        if imgui.button(f"{fa.ICON_FA_PENCIL_ALT}  Note", (82.0, 0.0)):
+
+            self.workspace_mode = "new-note"
+            self.workspace_form = {
+
+                "title": "",
+                "content": "",
+                "tags": "",
+
+            }
+            self.workspace_error = ""
+
+        imgui.end_group()
+        imgui.end_disabled()
+
+        table_height = max(170.0, imgui.get_content_region_avail().y - 128.0)
+
+        if imgui.begin_table(
+
+            "workspace-results",
+            len(spec.columns),
+            TABLE_FLAGS,
+            (0.0, table_height),
+
+        ):
+
+            widths = (2.0, 0.8, 1.5, 0.7, 1.1, 1.0)
+
+            for column, width in zip(spec.columns, widths):
+
+                imgui.table_setup_column(
+
+                    column,
+                    imgui.TableColumnFlags_.width_stretch,
+                    width,
+
+                )
+
+            imgui.table_headers_row()
+
+            for artifact in self.workspace_artifacts:
+
+                imgui.table_next_row()
+                imgui.table_next_column()
+                selected = (
+
+                    self.workspace_selected is not None
+                    and artifact.id == self.workspace_selected.id
+
+                )
+
+                if imgui.selectable(
+
+                    f"{artifact.name}##workspace-{artifact.id}",
+                    selected,
+                    imgui.SelectableFlags_.span_all_columns,
+                    ImVec2(0.0, 26.0),
+
+                )[0]:
+
+                    self.workspace_selected = artifact
+                    self.workspace_mode = ""
+
+                imgui.table_next_column()
+                imgui.text(artifact.kind)
+                imgui.table_next_column()
+                imgui.text(one_line(artifact.source, 52))
+                imgui.table_next_column()
+                imgui.text(format_bytes(artifact.size))
+                imgui.table_next_column()
+                imgui.text(timestamp(artifact.created_at))
+                imgui.table_next_column()
+                imgui.text(one_line(artifact.tags, 36) or "-")
+
+            imgui.end_table()
+
+        selected = self.workspace_selected
+
+        if selected is not None:
+
+            imgui.text(selected.name)
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                f"SHA-256  {selected.sha256}",
+
+            )
+
+        elif session is None:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                "Create a research session to begin.",
+
+            )
+
+        else:
+
+            imgui.text_colored(palette(self.dark)["muted"], spec.empty_detail)
+
+        imgui.begin_disabled(selected is None)
+
+        if imgui.button("Open", (70.0, 28.0)) and selected is not None:
+
+            self.backend.open_path(self.backend.research_artifact_path(selected))
+
+        imgui.same_line()
+
+        if imgui.button("Remove", (78.0, 28.0)):
+
+            self.workspace_mode = "delete-artifact"
+
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(session is None)
+
+        if imgui.button("Open Folder", (102.0, 28.0)) and session is not None:
+
+            self.backend.open_path(self.backend.research_session_directory(session))
+
+        imgui.same_line()
+
+        if imgui.button("Export Index", (102.0, 28.0)) and session is not None:
+
+            destination = (
+
+                self.backend.research_session_directory(session)
+                / f"{session.id}-index.json"
+
+            )
+            self.file_dialog = pfd.save_file(
+
+                "Export research session index",
+                str(destination),
+
+            )
+            self.file_dialog_target = ("workspace-manifest", "export")
+
+        imgui.same_line()
+
+        if imgui.button(f"{fa.ICON_FA_TRASH}  Session", (92.0, 28.0)):
+
+            self.workspace_mode = "delete-session"
+
+        imgui.end_disabled()
+
+        if self.workspace_error:
+
+            imgui.same_line()
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                one_line(self.workspace_error, 100),
+
+            )
+
+        imgui.end_child()
+
+        imgui.same_line(self._right_x(78.0))
+
+        if imgui.button("Close", (78.0, 30.0)):
+
+            self._close_modal()
+
+        imgui.end_popup()
+
+    def _render_workspace_session_form(self, instance: InstanceRecord,) -> None:
+
+        form = self.workspace_form
+        imgui.text("New research session")
+        imgui.set_next_item_width(220.0)
+        _, form["name"] = imgui.input_text_with_hint(
+
+            "##workspace-session-name",
+            "Session name",
+            form.get("name", ""),
+
+        )
+        imgui.same_line()
+        imgui.set_next_item_width(280.0)
+        _, form["description"] = imgui.input_text_with_hint(
+
+            "##workspace-session-description",
+            "Description",
+            form.get("description", ""),
+
+        )
+        imgui.same_line()
+        imgui.set_next_item_width(180.0)
+        _, form["tags"] = imgui.input_text_with_hint(
+
+            "##workspace-session-tags",
+            "Tags",
+            form.get("tags", ""),
+
+        )
+        imgui.same_line()
+
+        if self._primary_button("Create", (76.0, 0.0)):
+
+            self._create_workspace_session(instance)
+
+        imgui.same_line()
+
+        if imgui.button("Cancel", (72.0, 0.0)):
+
+            self.workspace_mode = ""
+
+        imgui.separator()
+
+    def _render_workspace_note_form(self,) -> None:
+
+        form = self.workspace_form
+        imgui.text("New note")
+        imgui.set_next_item_width(260.0)
+        _, form["title"] = imgui.input_text_with_hint(
+
+            "##workspace-note-title",
+            "Note title",
+            form.get("title", ""),
+
+        )
+        imgui.same_line()
+        imgui.set_next_item_width(220.0)
+        _, form["tags"] = imgui.input_text_with_hint(
+
+            "##workspace-note-tags",
+            "Tags",
+            form.get("tags", ""),
+
+        )
+        imgui.same_line()
+
+        if self._primary_button("Save Note", (88.0, 0.0)):
+
+            self._add_workspace_note()
+
+        imgui.same_line()
+
+        if imgui.button("Cancel", (72.0, 0.0)):
+
+            self.workspace_mode = ""
+
+        _, form["content"] = imgui.input_text_multiline(
+
+            "##workspace-note-content",
+            form.get("content", ""),
+            (-1.0, 72.0),
+
+        )
+        imgui.separator()
+
+    def _current_workspace_session(self,) -> ResearchSession | None:
+
+        sessions = self.workspace_snapshot.sessions
+
+        if 0 <= self.workspace_session_index < len(sessions):
+
+            return sessions[self.workspace_session_index]
+
+        return None
+
+    def _load_research_workspace(self, instance_id: str = "", session_id: str = "", artifact_id: str = "",) -> None:
+
+        try:
+
+            self.workspace_snapshot = self.backend.research_workspace()
+            sessions = self.workspace_snapshot.sessions
+
+            if sessions:
+
+                preferred = next(
+
+                    (
+
+                        index
+                        for index, item in enumerate(sessions)
+                        if item.id == session_id
+
+                    ),
+                    -1,
+
+                )
+
+                if preferred < 0 and instance_id:
+
+                    preferred = next(
+
+                        (
+
+                            index
+                            for index, item in enumerate(sessions)
+                            if item.instance_id == instance_id
+
+                        ),
+                        -1,
+
+                    )
+
+                self.workspace_session_index = (
+
+                    preferred
+                    if preferred >= 0
+                    else min(max(self.workspace_session_index, 0), len(sessions) - 1)
+
+                )
+                self.workspace_mode = ""
+
+            else:
+
+                self.workspace_session_index = -1
+                self.workspace_mode = "new-session"
+                self.workspace_form = {
+
+                    "name": "",
+                    "description": "",
+                    "tags": "",
+
+                }
+
+            self.workspace_selected = next(
+
+                (
+
+                    item
+                    for item in self.workspace_snapshot.artifacts
+                    if item.id == artifact_id
+
+                ),
+                None,
+
+            )
+            self.workspace_error = ""
+            self._filter_workspace_artifacts(RESEARCH_TOOL_BY_KEY["workspace"])
+
+        except (OSError, RuntimeError, ValueError) as error:
+
+            self.workspace_error = str(error)
+
+    def _filter_workspace_artifacts(self, spec: ResearchToolSpec,) -> None:
+
+        session = self._current_workspace_session()
+
+        if session is None:
+
+            self.workspace_artifacts = ()
+            self.workspace_selected = None
+
+            return
+
+        kind = spec.options[self.research_option]
+        self.workspace_artifacts = tuple(
+
+            item
+            for item in self.workspace_snapshot.artifacts
+            if item.session_id == session.id
+            and item.matches(self.research_filter, kind)
+
+        )
+
+        if self.workspace_selected not in self.workspace_artifacts:
+
+            self.workspace_selected = None
+
+    def _create_workspace_session(self, instance: InstanceRecord,) -> None:
+
+        try:
+
+            session = self.backend.create_research_session(
+
+                self.workspace_form.get("name", ""),
+                self.workspace_form.get("description", ""),
+                self.workspace_form.get("tags", ""),
+                instance.id,
+
+            )
+            self._load_research_workspace(session_id=session.id)
+            self._toast("Research session created", "success")
+
+        except (OSError, RuntimeError, ValueError) as error:
+
+            self.workspace_error = str(error)
+
+    def _delete_workspace_session(self, session: ResearchSession,) -> None:
+
+        try:
+
+            self.backend.delete_research_session(session)
+            self._load_research_workspace()
+            self._toast("Research session removed", "success")
+
+        except (OSError, RuntimeError, ValueError) as error:
+
+            self.workspace_error = str(error)
+
+    def _add_workspace_note(self,) -> None:
+
+        session = self._current_workspace_session()
+
+        if session is None:
+
+            return
+
+        try:
+
+            artifact = self.backend.add_research_note(
+
+                session,
+                self.workspace_form.get("title", ""),
+                self.workspace_form.get("content", ""),
+                self.workspace_form.get("tags", ""),
+
+            )
+            self._load_research_workspace(
+
+                session_id=session.id,
+                artifact_id=artifact.id,
+
+            )
+            self._toast("Research note saved", "success")
+
+        except (OSError, RuntimeError, ValueError) as error:
+
+            self.workspace_error = str(error)
+
+    def _import_workspace_artifact(self, source: Path,) -> None:
+
+        session = self._current_workspace_session()
+
+        if session is None or self.workspace_busy:
+
+            return
+
+        self.workspace_busy = True
+        self.workspace_error = ""
+        kind = RESEARCH_TOOL_BY_KEY["workspace"].options[self.research_option]
+        selected_kind = "" if kind == "All artifacts" else kind
+        tags = self.workspace_import_tags
+
+        def worker() -> None:
+
+            try:
+
+                artifact = self.backend.import_research_artifact(
+
+                    session,
+                    source,
+                    selected_kind,
+                    tags,
+
+                )
+                self.events.put(
+
+                    ("workspace-import", (True, session.id, artifact))
+
+                )
+
+            except Exception as error:
+
+                self.events.put(
+
+                    ("workspace-import", (False, session.id, str(error)))
+
+                )
+
+        threading.Thread(
+
+            target=worker,
+            name="research-artifact-import",
+            daemon=True,
+
+        ).start()
+
+    def _complete_workspace_import(self, success: bool, session_id: str, payload: Any,) -> None:
+
+        self.workspace_busy = False
+
+        if not success:
+
+            self.workspace_error = str(payload)
+            self._toast(
+
+                f"Unable to import research artifact: {payload}",
+                "error",
+
+            )
+
+            return
+
+        artifact: ResearchArtifact = payload
+        self._load_research_workspace(
+
+            session_id=session_id,
+            artifact_id=artifact.id,
+
+        )
+        self.workspace_import_tags = ""
+        self._toast("Research artifact imported", "success")
+
+    def _delete_workspace_artifact(self, artifact: ResearchArtifact,) -> None:
+
+        session = self._current_workspace_session()
+
+        try:
+
+            self.backend.delete_research_artifact(artifact)
+            self._load_research_workspace(
+
+                session_id=session.id if session is not None else ""
+
+            )
+            self._toast("Research artifact removed", "success")
+
+        except (OSError, RuntimeError, ValueError) as error:
+
+            self.workspace_error = str(error)
+
+    def _export_workspace_manifest(self, destination: Path,) -> None:
+
+        session = self._current_workspace_session()
+
+        if session is None:
+
+            return
+
+        try:
+
+            result = self.backend.export_research_manifest(session, destination)
+            self._toast(
+
+                f"Research session index exported to {result}",
+                "success",
+
+            )
+
+        except (OSError, RuntimeError, ValueError) as error:
+
+            self._toast(
+
+                f"Unable to export research session index: {error}",
+                "error",
+
+            )
 
     def _render_syscall_trace_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 
