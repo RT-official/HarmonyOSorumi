@@ -78,13 +78,13 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "Runtime",
         "Stream and filter hilog, kernel and service messages.",
         "Query",
-        "Search messages or tags",
+        "Search messages, tags, PIDs or domains",
         "Source",
         ("Hilog", "Kernel", "Services", "All sources"),
         "Start Stream",
         ("TIME", "LEVEL", "PID", "TAG", "MESSAGE"),
         "No log stream",
-        "Live HarmonyOS logs are not connected in this preview.",
+        "Start a source to collect live HarmonyOS messages.",
 
     ),
     ResearchToolSpec(
