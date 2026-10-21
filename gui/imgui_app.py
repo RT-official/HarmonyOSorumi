@@ -17,6 +17,7 @@ from imgui_bundle import portable_file_dialogs as pfd
 
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.crash_analyzer import CrashArtifact, CrashReport, CrashSnapshot
+from gui.filesystem_explorer import FileSystemEntry, FileSystemProvider, FileSystemSnapshot
 from gui.input_recording import InputEvent, RecordingSnapshot
 from gui.imgui_theme import apply_theme, palette
 from gui.kernel_events import KernelEventSnapshot
@@ -173,6 +174,12 @@ class HarmonyEmulatorApp:
         self.shell_scroll_pending = False
         self.research_filter = ""
         self.research_option = 0
+        self.filesystem_snapshot: FileSystemSnapshot | None = None
+        self.filesystem_entries: tuple[FileSystemEntry, ...] = ()
+        self.filesystem_selected: FileSystemEntry | None = None
+        self.filesystem_path = "/"
+        self.filesystem_busy = False
+        self.filesystem_error = ""
         self.memory_processes: tuple[GuestProcess, ...] = ()
         self.memory_process_index = 0
         self.memory_snapshot: MemoryMapSnapshot | None = None
@@ -2052,6 +2059,14 @@ class HarmonyEmulatorApp:
 
                 self._complete_memory_processes(*payload)
 
+            elif event == "filesystem":
+
+                self._complete_filesystem(*payload)
+
+            elif event == "filesystem-download":
+
+                self._complete_filesystem_download(*payload)
+
             elif event == "memory-maps":
 
                 self._complete_memory_maps(*payload)
@@ -2830,6 +2845,14 @@ class HarmonyEmulatorApp:
 
             self._capture_screen(Path(value))
 
+        elif isinstance(target, tuple) and target[0] == "filesystem-file":
+
+            self._download_filesystem_entry(Path(value))
+
+        elif isinstance(target, tuple) and target[0] == "filesystem-index":
+
+            self._export_filesystem(Path(value))
+
         elif isinstance(target, tuple) and target[0] == "workspace-import":
 
             self._import_workspace_artifact(Path(value))
@@ -3144,6 +3167,18 @@ class HarmonyEmulatorApp:
             self.syscall_trace = self.backend.syscall_trace_snapshot()
             self.syscall_rendered_count = self.syscall_trace.received
 
+        elif key == "filesystem":
+
+            self.filesystem_snapshot = None
+            self.filesystem_entries = ()
+            self.filesystem_selected = None
+            self.filesystem_path = "/"
+            self.filesystem_error = ""
+
+            if self._is_active(instance):
+
+                self._load_filesystem("/")
+
         elif key == "memory":
 
             self.memory_processes = ()
@@ -3216,6 +3251,12 @@ class HarmonyEmulatorApp:
         if spec.key == "syscalls":
 
             self._render_syscall_trace_modal(spec, instance)
+
+            return
+
+        if spec.key == "filesystem":
+
+            self._render_filesystem_modal(spec, instance)
 
             return
 
@@ -3393,6 +3434,412 @@ class HarmonyEmulatorApp:
             self._close_modal()
 
         imgui.end_popup()
+
+    def _render_filesystem_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
+
+        if not self._begin_modal("Research Tool", (1120.0, 720.0)):
+
+            return
+
+        active = self._is_active(instance)
+        snapshot = self.filesystem_snapshot
+
+        imgui.text(spec.title)
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "Browse guest directories and receive selected files through the active HDC endpoint.",
+
+        )
+        summary_columns = 2 if imgui.get_content_region_avail().x < 820.0 else 4
+        summary_height = 120.0 if summary_columns == 2 else 72.0
+        imgui.begin_child(
+
+            "filesystem-summary",
+            (0.0, summary_height),
+            imgui.ChildFlags_.borders,
+
+        )
+        values = (
+
+            ("INSTANCE", instance.name),
+            ("PATH", snapshot.path if snapshot is not None else self.filesystem_path),
+            ("ENTRIES", str(len(snapshot.entries)) if snapshot is not None else "-"),
+            ("HDC", f"127.0.0.1:{instance.hdc_port}" if active else "Stopped"),
+
+        )
+
+        if imgui.begin_table("filesystem-summary-values", summary_columns):
+
+            for index, (label, value) in enumerate(values):
+
+                if index % summary_columns == 0:
+
+                    imgui.table_next_row()
+
+                imgui.table_set_column_index(index % summary_columns)
+                imgui.text_colored(palette(self.dark)["muted"], label)
+                imgui.text(one_line(value, 52))
+
+            imgui.end_table()
+
+        imgui.end_child()
+
+        imgui.text_colored(palette(self.dark)["muted"], "GUEST PATH")
+        imgui.begin_disabled(self.filesystem_busy or not active)
+        imgui.set_next_item_width(-1.0)
+        submitted, self.filesystem_path = imgui.input_text(
+
+            "##filesystem-path",
+            self.filesystem_path,
+            imgui.InputTextFlags_.enter_returns_true,
+
+        )
+
+        if imgui.button(f"{fa.ICON_FA_ARROW_LEFT}  Parent", (88.0, 30.0)):
+
+            current = snapshot.path if snapshot is not None else self.filesystem_path
+            self._load_filesystem(FileSystemProvider.parent(current))
+
+        imgui.same_line()
+
+        if self._primary_button("Open Path", (88.0, 30.0)) or submitted:
+
+            self._load_filesystem(self.filesystem_path)
+
+        imgui.same_line()
+
+        if imgui.button(f"{fa.ICON_FA_SYNC}  Refresh", (88.0, 30.0)):
+
+            current = snapshot.path if snapshot is not None else self.filesystem_path
+            self._load_filesystem(current)
+
+        imgui.end_disabled()
+
+        filter_width = max(180.0, imgui.get_content_region_avail().x - 228.0)
+        imgui.set_next_item_width(filter_width)
+        changed, self.research_filter = imgui.input_text_with_hint(
+
+            "##filesystem-filter",
+            spec.filter_hint,
+            self.research_filter,
+
+        )
+        imgui.same_line()
+        imgui.set_next_item_width(210.0)
+        option_changed, self.research_option = imgui.combo(
+
+            "##filesystem-view",
+            self.research_option,
+            spec.options,
+
+        )
+
+        if changed or option_changed:
+
+            self._filter_filesystem(spec)
+
+        table_height = max(210.0, imgui.get_content_region_avail().y - 112.0)
+
+        if imgui.begin_table(
+
+            "filesystem-results",
+            len(spec.columns),
+            TABLE_FLAGS,
+            (0.0, table_height),
+
+        ):
+
+            widths = (2.4, 0.8, 0.9, 0.9, 0.8, 1.2)
+
+            for column, column_width in zip(spec.columns, widths):
+
+                imgui.table_setup_column(
+
+                    column,
+                    imgui.TableColumnFlags_.width_stretch,
+                    column_width,
+
+                )
+
+            imgui.table_headers_row()
+
+            for entry in self.filesystem_entries:
+
+                imgui.table_next_row()
+                imgui.table_next_column()
+                selected = (
+
+                    self.filesystem_selected is not None
+                    and self.filesystem_selected.path == entry.path
+
+                )
+
+                if imgui.selectable(
+
+                    f"{entry.name}##filesystem-{entry.path}",
+                    selected,
+                    imgui.SelectableFlags_.span_all_columns,
+                    ImVec2(0.0, 26.0),
+
+                )[0]:
+
+                    self.filesystem_selected = entry
+
+                imgui.table_next_column()
+                imgui.text(entry.type_name)
+                imgui.table_next_column()
+                imgui.text(entry.permissions)
+                imgui.table_next_column()
+                imgui.text(entry.owner)
+                imgui.table_next_column()
+                imgui.text("-" if entry.directory else format_bytes(entry.size))
+                imgui.table_next_column()
+                imgui.text(entry.modified_at)
+
+            imgui.end_table()
+
+        selected = self.filesystem_selected
+
+        if self.filesystem_error:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                one_line(self.filesystem_error, 150),
+
+            )
+
+        elif selected is not None:
+
+            detail = selected.path
+
+            if selected.link_target:
+
+                detail += f" -> {selected.link_target}"
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                one_line(detail, 150),
+
+            )
+
+        elif self.filesystem_busy:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                "Reading guest directory...",
+
+            )
+
+        else:
+
+            imgui.text_colored(palette(self.dark)["muted"], spec.empty_detail)
+
+        imgui.begin_disabled(
+
+            selected is None
+            or selected.kind == "f"
+            or self.filesystem_busy
+            or not active
+
+        )
+
+        if imgui.button("Open Entry", (92.0, 30.0)) and selected is not None:
+
+            self._load_filesystem(selected.path)
+
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(
+
+            selected is None
+            or selected.directory
+            or self.filesystem_busy
+            or not active
+
+        )
+
+        if imgui.button(f"{fa.ICON_FA_DOWNLOAD}  Receive", (94.0, 30.0)) and selected is not None:
+
+            destination = Path.home() / "Downloads" / selected.name
+            self.file_dialog = pfd.save_file(
+
+                "Receive guest file",
+                str(destination),
+
+            )
+            self.file_dialog_target = ("filesystem-file", "receive")
+
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(snapshot is None or self.filesystem_busy)
+
+        if imgui.button("Export CSV", (92.0, 30.0)) and snapshot is not None:
+
+            destination = Path.home() / "Downloads" / "harmony-filesystem.csv"
+            self.file_dialog = pfd.save_file(
+
+                "Export guest directory listing",
+                str(destination),
+
+            )
+            self.file_dialog_target = ("filesystem-index", "export")
+
+        imgui.end_disabled()
+        imgui.same_line(self._right_x(78.0))
+
+        if imgui.button("Close", (78.0, 30.0)):
+
+            self._close_modal()
+
+        imgui.end_popup()
+
+    def _load_filesystem(self, path: str,) -> None:
+
+        if self.filesystem_busy:
+
+            return
+
+        self.filesystem_busy = True
+        self.filesystem_error = ""
+
+        def worker() -> None:
+
+            try:
+
+                snapshot = self.backend.load_filesystem(path)
+                self.events.put(("filesystem", (True, snapshot)))
+
+            except Exception as error:
+
+                self.events.put(("filesystem", (False, str(error))))
+
+        threading.Thread(
+
+            target=worker,
+            name="filesystem-list",
+            daemon=True,
+
+        ).start()
+
+    def _complete_filesystem(self, success: bool, payload: Any,) -> None:
+
+        self.filesystem_busy = False
+
+        if not success:
+
+            self.filesystem_error = str(payload)
+
+            return
+
+        snapshot: FileSystemSnapshot = payload
+        self.filesystem_snapshot = snapshot
+        self.filesystem_path = snapshot.path
+        self.filesystem_selected = None
+        self._filter_filesystem(RESEARCH_TOOL_BY_KEY["filesystem"])
+
+    def _filter_filesystem(self, spec: ResearchToolSpec,) -> None:
+
+        if self.filesystem_snapshot is None:
+
+            self.filesystem_entries = ()
+            self.filesystem_selected = None
+
+            return
+
+        view = spec.options[self.research_option]
+        self.filesystem_entries = tuple(
+
+            entry
+            for entry in self.filesystem_snapshot.entries
+            if entry.matches(self.research_filter, view)
+
+        )
+
+        if self.filesystem_selected not in self.filesystem_entries:
+
+            self.filesystem_selected = None
+
+    def _download_filesystem_entry(self, destination: Path,) -> None:
+
+        entry = self.filesystem_selected
+
+        if entry is None or self.filesystem_busy:
+
+            return
+
+        self.filesystem_busy = True
+        self.filesystem_error = ""
+
+        def worker() -> None:
+
+            try:
+
+                result = self.backend.receive_filesystem_entry(entry, destination)
+                self.events.put(("filesystem-download", (True, result)))
+
+            except Exception as error:
+
+                self.events.put(("filesystem-download", (False, str(error))))
+
+        threading.Thread(
+
+            target=worker,
+            name="filesystem-receive",
+            daemon=True,
+
+        ).start()
+
+    def _complete_filesystem_download(self, success: bool, payload: Any,) -> None:
+
+        self.filesystem_busy = False
+
+        if success:
+
+            self._toast(f"Guest file received at {payload}", "success")
+
+        else:
+
+            self.filesystem_error = str(payload)
+            self._toast(
+
+                f"Unable to receive guest file: {payload}",
+                "error",
+
+            )
+
+    def _export_filesystem(self, destination: Path,) -> None:
+
+        if self.filesystem_snapshot is None:
+
+            return
+
+        try:
+
+            result = self.backend.export_filesystem(
+
+                destination,
+                self.filesystem_snapshot,
+
+            )
+            self._toast(
+
+                f"Guest directory listing exported to {result}",
+                "success",
+
+            )
+
+        except (OSError, RuntimeError, ValueError) as error:
+
+            self._toast(
+
+                f"Unable to export directory listing: {error}",
+                "error",
+
+            )
 
     def _render_memory_inspector_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 
