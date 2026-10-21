@@ -18,6 +18,7 @@ import psutil
 from gui.application_manager import ApplicationDetails, ApplicationEntry, ApplicationManagerProvider, ApplicationSnapshot
 from gui.crash_analyzer import CrashAnalyzerProvider, CrashArtifact, CrashReport, CrashSnapshot
 from gui.filesystem_explorer import FileSystemEntry, FileSystemProvider, FileSystemSnapshot
+from gui.harmony_logs import HarmonyLogEvent, HarmonyLogProvider, HarmonyLogSnapshot
 from gui.input_recording import InputEvent, InputRecordingProvider, RecordingSnapshot
 from gui.kernel_events import KernelEvent, KernelEventProvider, KernelEventSnapshot
 from gui.memory_inspector import GuestProcess, MemoryInspectorProvider, MemoryMapSnapshot, MemoryRegion
@@ -72,6 +73,7 @@ class EmulatorBackend:
         self._application_manager: ApplicationManagerProvider | None = None
         self._crash_analyzer: CrashAnalyzerProvider | None = None
         self._filesystem: FileSystemProvider | None = None
+        self._harmony_logs: HarmonyLogProvider | None = None
         self._input_recording: InputRecordingProvider | None = None
         self._kernel_events: KernelEventProvider | None = None
         self._memory_inspector: MemoryInspectorProvider | None = None
@@ -290,6 +292,7 @@ class EmulatorBackend:
         self._application_manager = None
         self._crash_analyzer = None
         self._filesystem = None
+        self.stop_harmony_logs()
         self._memory_inspector = None
         self._process_explorer = None
         self._qemu_devices = None
@@ -400,6 +403,68 @@ class EmulatorBackend:
     def export_processes(destination: Path, snapshot: ProcessSnapshot,) -> Path:
 
         return ProcessExplorerProvider.export_csv(destination, snapshot)
+
+    def start_harmony_logs(self, source: str, on_change: Callable[[], None],) -> None:
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before streaming logs")
+
+        if not self.hdc_binary.is_file():
+
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        if self._harmony_logs is not None:
+
+            self._harmony_logs.stop()
+
+        self._harmony_logs = HarmonyLogProvider(
+
+            self.hdc_binary,
+            snapshot.hdc_port,
+            on_change=on_change,
+
+        )
+        self._harmony_logs.start(source)
+
+    def harmony_log_snapshot(self,) -> HarmonyLogSnapshot:
+
+        if self._harmony_logs is None:
+
+            return HarmonyLogSnapshot("Stopped", (), 0, 0, (), "")
+
+        return self._harmony_logs.snapshot()
+
+    def pause_harmony_logs(self,) -> None:
+
+        if self._harmony_logs is not None:
+
+            self._harmony_logs.pause()
+
+    def resume_harmony_logs(self,) -> None:
+
+        if self._harmony_logs is not None:
+
+            self._harmony_logs.resume()
+
+    def stop_harmony_logs(self,) -> None:
+
+        if self._harmony_logs is not None:
+
+            self._harmony_logs.stop()
+
+    def clear_harmony_logs(self,) -> None:
+
+        if self._harmony_logs is not None:
+
+            self._harmony_logs.clear()
+
+    @staticmethod
+    def export_harmony_logs(destination: Path, events: list[HarmonyLogEvent],) -> Path:
+
+        return HarmonyLogProvider.export_csv(destination, events)
 
     def application_manager(self,) -> ApplicationManagerProvider:
         """Relaciona o gerenciador de bundles à porta HDC da instância ativa."""
@@ -846,6 +911,7 @@ class EmulatorBackend:
 
     def shutdown(self,) -> None:
 
+        self.stop_harmony_logs()
         self.stop_input_recording()
         self.stop_kernel_events()
         self.stop_syscall_trace()
