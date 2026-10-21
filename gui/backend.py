@@ -15,6 +15,7 @@ from urllib.error import URLError
 
 import psutil
 
+from gui.application_manager import ApplicationDetails, ApplicationEntry, ApplicationManagerProvider, ApplicationSnapshot
 from gui.crash_analyzer import CrashAnalyzerProvider, CrashArtifact, CrashReport, CrashSnapshot
 from gui.filesystem_explorer import FileSystemEntry, FileSystemProvider, FileSystemSnapshot
 from gui.input_recording import InputEvent, InputRecordingProvider, RecordingSnapshot
@@ -68,6 +69,7 @@ class EmulatorBackend:
         self._hdc_status_checked_at = 0.0
         self._diagnostics_cache: dict[str, str] | None = None
         self._diagnostics_lock = threading.Lock()
+        self._application_manager: ApplicationManagerProvider | None = None
         self._crash_analyzer: CrashAnalyzerProvider | None = None
         self._filesystem: FileSystemProvider | None = None
         self._input_recording: InputRecordingProvider | None = None
@@ -285,6 +287,7 @@ class EmulatorBackend:
 
     def stop(self, callback: OutputCallback,) -> None:
 
+        self._application_manager = None
         self._crash_analyzer = None
         self._filesystem = None
         self._memory_inspector = None
@@ -397,6 +400,63 @@ class EmulatorBackend:
     def export_processes(destination: Path, snapshot: ProcessSnapshot,) -> Path:
 
         return ProcessExplorerProvider.export_csv(destination, snapshot)
+
+    def application_manager(self,) -> ApplicationManagerProvider:
+        """Relaciona o gerenciador de bundles à porta HDC da instância ativa."""
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before managing applications")
+
+        if not self.hdc_binary.is_file():
+
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        if self._application_manager is None or self._application_manager.port != snapshot.hdc_port:
+
+            self._application_manager = ApplicationManagerProvider(
+
+                self.hdc_binary,
+                snapshot.hdc_port,
+
+            )
+
+        return self._application_manager
+
+    def load_applications(self,) -> ApplicationSnapshot:
+
+        return self.application_manager().load()
+
+    def load_application_details(self, application: ApplicationEntry,) -> ApplicationDetails:
+
+        return self.application_manager().details(application)
+
+    def start_application(self, details: ApplicationDetails,) -> None:
+
+        self.application_manager().start(details)
+
+    def stop_application(self, application: ApplicationEntry,) -> None:
+
+        self.application_manager().force_stop(application)
+
+    def set_application_enabled(self, application: ApplicationEntry, enabled: bool,) -> None:
+
+        self.application_manager().set_enabled(application, enabled)
+
+    def install_application(self, package: Path,) -> None:
+
+        self.application_manager().install(package)
+
+    def uninstall_application(self, application: ApplicationEntry, keep_data: bool = False,) -> None:
+
+        self.application_manager().uninstall(application, keep_data)
+
+    @staticmethod
+    def export_applications(destination: Path, snapshot: ApplicationSnapshot,) -> Path:
+
+        return ApplicationManagerProvider.export_csv(destination, snapshot)
 
     def memory_inspector(self,) -> MemoryInspectorProvider:
 
