@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from imgui_bundle import ImVec2, ImVec4, hello_imgui, icons_fontawesome_4 as fa, imgui, immapp
 from imgui_bundle import portable_file_dialogs as pfd
 
+from gui.application_manager import ApplicationDetails, ApplicationEntry, ApplicationSnapshot
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.crash_analyzer import CrashArtifact, CrashReport, CrashSnapshot
 from gui.filesystem_explorer import FileSystemEntry, FileSystemProvider, FileSystemSnapshot
@@ -188,6 +189,16 @@ class HarmonyEmulatorApp:
         self.process_busy = False
         self.process_details_busy = False
         self.process_error = ""
+        self.application_snapshot: ApplicationSnapshot | None = None
+        self.applications_filtered: tuple[ApplicationEntry, ...] = ()
+        self.application_selected: ApplicationEntry | None = None
+        self.application_details: ApplicationDetails | None = None
+        self.application_busy = False
+        self.application_details_busy = False
+        self.application_error = ""
+        self.application_operation = ""
+        self.application_confirmation = ""
+        self.application_keep_data = False
         self.memory_processes: tuple[GuestProcess, ...] = ()
         self.memory_process_index = 0
         self.memory_snapshot: MemoryMapSnapshot | None = None
@@ -2083,6 +2094,18 @@ class HarmonyEmulatorApp:
 
                 self._complete_process_details(*payload)
 
+            elif event == "applications":
+
+                self._complete_applications(*payload)
+
+            elif event == "application-details":
+
+                self._complete_application_details(*payload)
+
+            elif event == "application-operation":
+
+                self._complete_application_operation(*payload)
+
             elif event == "memory-maps":
 
                 self._complete_memory_maps(*payload)
@@ -2873,6 +2896,14 @@ class HarmonyEmulatorApp:
 
             self._export_processes(Path(value))
 
+        elif isinstance(target, tuple) and target[0] == "application-install":
+
+            self._install_application(Path(value))
+
+        elif isinstance(target, tuple) and target[0] == "application-index":
+
+            self._export_applications(Path(value))
+
         elif isinstance(target, tuple) and target[0] == "workspace-import":
 
             self._import_workspace_artifact(Path(value))
@@ -3199,6 +3230,20 @@ class HarmonyEmulatorApp:
 
                 self._load_processes()
 
+        elif key == "applications":
+
+            self.application_snapshot = None
+            self.applications_filtered = ()
+            self.application_selected = None
+            self.application_details = None
+            self.application_error = ""
+            self.application_operation = ""
+            self.application_confirmation = ""
+
+            if self._is_active(instance):
+
+                self._load_applications()
+
         elif key == "filesystem":
 
             self.filesystem_snapshot = None
@@ -3289,6 +3334,12 @@ class HarmonyEmulatorApp:
         if spec.key == "processes":
 
             self._render_process_explorer_modal(spec, instance)
+
+            return
+
+        if spec.key == "applications":
+
+            self._render_application_manager_modal(spec, instance)
 
             return
 
@@ -4022,6 +4073,348 @@ class HarmonyEmulatorApp:
                 "error",
 
             )
+
+    def _render_application_manager_modal(self, spec: ResearchToolSpec, instance: InstanceRecord) -> None:
+        display = imgui.get_io().display_size
+        modal_size = (min(1180.0, max(760.0, display.x - 32.0)), min(760.0, max(620.0, display.y - 48.0)))
+        if not self._begin_modal("Research Tool", modal_size):
+            return
+        active = self._is_active(instance)
+        snapshot = self.application_snapshot
+        selected = self.application_selected
+        details = self.application_details
+
+        imgui.text(spec.title)
+        imgui.text_colored(palette(self.dark)["muted"], "Inspect installed bundles, abilities and permissions through the HarmonyOS Bundle Manager.")
+        imgui.begin_child("application-summary", (0.0, 72.0), imgui.ChildFlags_.borders)
+        values = (
+            ("INSTANCE", instance.name),
+            ("APPLICATIONS", f"{len(snapshot.applications):,}" if snapshot is not None else "-"),
+            ("RUNNING", f"{snapshot.running:,}" if snapshot is not None else "-"),
+            ("USED SPACE", format_bytes(sum(item.size for item in snapshot.applications)) if snapshot is not None else "-"),
+        )
+        width = max(170.0, imgui.get_content_region_avail().x / 4.0)
+        for index, (label, value) in enumerate(values):
+            imgui.begin_group(); imgui.text_colored(palette(self.dark)["muted"], label); imgui.text(value); imgui.end_group()
+            if index < 3:
+                imgui.same_line((index + 1) * width)
+        imgui.end_child()
+
+        imgui.set_next_item_width(max(280.0, imgui.get_content_region_avail().x - 474.0))
+        changed, self.research_filter = imgui.input_text_with_hint("##application-filter", spec.filter_hint, self.research_filter)
+        imgui.same_line()
+        imgui.set_next_item_width(170.0)
+        option_changed, self.research_option = imgui.combo("##application-view", self.research_option, spec.options)
+        imgui.same_line()
+        imgui.begin_disabled(self.application_busy or not active)
+        if imgui.button(f"{fa.ICON_FA_SYNC}  Refresh", (102.0, 0.0)):
+            self._load_applications()
+        imgui.same_line()
+        if self._primary_button(f"{fa.ICON_FA_PLUS}  Install", (94.0, 0.0)):
+            self.file_dialog = pfd.open_file("Install HarmonyOS package")
+            self.file_dialog_target = ("application-install", "package")
+        imgui.end_disabled()
+        if changed or option_changed:
+            self._filter_applications(spec)
+
+        table_height = max(210.0, imgui.get_content_region_avail().y - 308.0)
+        if imgui.begin_table("application-results", len(spec.columns), TABLE_FLAGS, (0.0, table_height)):
+            widths = (2.4, 1.0, 0.8, 0.8, 0.8, 0.8)
+            for column, column_width in zip(spec.columns, widths):
+                imgui.table_setup_column(column, imgui.TableColumnFlags_.width_stretch, column_width)
+            imgui.table_headers_row()
+            clipper = imgui.ListClipper()
+            clipper.begin(len(self.applications_filtered))
+            while clipper.step():
+                for index in range(clipper.display_start, clipper.display_end):
+                    application = self.applications_filtered[index]
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+                    is_selected = selected is not None and selected.bundle == application.bundle
+                    clicked, _ = imgui.selectable(
+                        f"{application.bundle}##application-{application.bundle}",
+                        is_selected,
+                        imgui.SelectableFlags_.span_all_columns,
+                        ImVec2(0.0, 24.0),
+                    )
+                    if clicked:
+                        self.application_selected = application
+                        self.application_details = None
+                        self.application_confirmation = ""
+                        self._load_application_details(application)
+                    imgui.table_next_column(); imgui.text(application.version)
+                    imgui.table_next_column(); imgui.text(str(application.uid) if application.uid else "-")
+                    imgui.table_next_column(); imgui.text(application.kind)
+                    imgui.table_next_column(); imgui.text(application.state)
+                    imgui.table_next_column(); imgui.text(format_bytes(application.size))
+            imgui.end_table()
+
+        if self.application_error:
+            imgui.text_colored(palette(self.dark)["error"], one_line(self.application_error, 170))
+        elif self.application_busy:
+            imgui.text_colored(palette(self.dark)["muted"], self.application_operation or "Reading installed applications...")
+        elif snapshot is not None:
+            imgui.text_colored(palette(self.dark)["muted"], f"Showing {len(self.applications_filtered):,} of {len(snapshot.applications):,} installed bundles")
+        elif not active:
+            imgui.text_colored(palette(self.dark)["error"], "Start this instance before managing applications.")
+        else:
+            imgui.text_colored(palette(self.dark)["muted"], spec.empty_detail)
+
+        self._render_application_details()
+
+        selected = self.application_selected
+        details = self.application_details
+        operation_disabled = selected is None or self.application_busy or self.application_details_busy or not active
+        current = details.application if details is not None else selected
+        running = current is not None and current.state == "Running"
+        keep_alive = details.keep_alive if details is not None else False
+        imgui.begin_disabled(operation_disabled or details is None or details.launch_ability is None or running)
+        if self._primary_button(f"{fa.ICON_FA_PLAY}  Start", (84.0, 30.0)) and details is not None:
+            self._run_application_operation("Starting application", lambda: self.backend.start_application(details))
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(operation_disabled or not running or keep_alive)
+        if imgui.button(f"{fa.ICON_FA_STOP}  Stop", (78.0, 30.0)) and selected is not None:
+            self._run_application_operation("Stopping application", lambda: self.backend.stop_application(selected))
+        imgui.end_disabled()
+        if imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled) and keep_alive:
+            imgui.set_tooltip("HarmonyOS marks this application as keep alive")
+        imgui.same_line()
+        enabled = details.application.enabled if details is not None else selected.enabled if selected is not None else True
+        imgui.begin_disabled(operation_disabled or details is None or (enabled and keep_alive))
+        toggle_label = "Disable" if enabled else "Enable"
+        if imgui.button(toggle_label, (78.0, 30.0)) and selected is not None:
+            if enabled:
+                self.application_confirmation = "disable"
+            else:
+                self._run_application_operation("Enabling application", lambda: self.backend.set_application_enabled(selected, True))
+        imgui.end_disabled()
+        imgui.same_line()
+        removable = details.application.removable if details is not None else False
+        imgui.begin_disabled(operation_disabled or not removable)
+        if imgui.button(f"{fa.ICON_FA_TRASH}  Uninstall", (104.0, 30.0)):
+            self.application_confirmation = "uninstall"
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(snapshot is None or self.application_busy)
+        if imgui.button("Export CSV", (92.0, 30.0)) and snapshot is not None:
+            destination = Path.home() / "Downloads" / "harmony-applications.csv"
+            self.file_dialog = pfd.save_file("Export application listing", str(destination))
+            self.file_dialog_target = ("application-index", "export")
+        imgui.end_disabled()
+        imgui.same_line(self._right_x(78.0))
+        if imgui.button("Close", (78.0, 30.0)):
+            self._close_modal()
+        imgui.end_popup()
+
+    def _render_application_details(self) -> None:
+        imgui.begin_child("application-details", (0.0, 196.0), imgui.ChildFlags_.borders)
+        selected = self.application_selected
+        details = self.application_details
+        if self.application_confirmation and selected is not None:
+            if self.application_confirmation == "uninstall":
+                imgui.text_colored(palette(self.dark)["error"], f"Uninstall {selected.bundle} from this guest?")
+                imgui.text_wrapped("The package will be removed from HarmonyOS. Application data is deleted unless Keep data is selected.")
+                _, self.application_keep_data = imgui.checkbox("Keep application data", self.application_keep_data)
+                if self._primary_button("Confirm Uninstall", (138.0, 30.0)):
+                    keep_data = self.application_keep_data
+                    self.application_confirmation = ""
+                    self._run_application_operation(
+                        "Uninstalling application",
+                        lambda: self.backend.uninstall_application(selected, keep_data),
+                    )
+            else:
+                imgui.text_colored(palette(self.dark)["error"], f"Disable {selected.bundle}?")
+                imgui.text_wrapped("HarmonyOS may prevent this application and its abilities from running until it is enabled again.")
+                if self._primary_button("Confirm Disable", (128.0, 30.0)):
+                    self.application_confirmation = ""
+                    self._run_application_operation(
+                        "Disabling application",
+                        lambda: self.backend.set_application_enabled(selected, False),
+                    )
+            imgui.same_line()
+            if imgui.button("Cancel", (78.0, 30.0)):
+                self.application_confirmation = ""
+            imgui.end_child()
+            return
+        if self.application_details_busy:
+            imgui.text_colored(palette(self.dark)["muted"], "Loading bundle metadata...")
+        elif details is None:
+            message = "Select an application to inspect its manifest, abilities and requested permissions."
+            if selected is not None:
+                message = f"No metadata loaded for {selected.bundle}."
+            imgui.text_colored(palette(self.dark)["muted"], message)
+        elif imgui.begin_tab_bar("application-detail-tabs"):
+            visible, _ = imgui.begin_tab_item("Summary")
+            if visible:
+                application = details.application
+                self._key_value_table("application-summary-table", (
+                    ("Bundle", application.bundle),
+                    ("Version", f"{application.version} ({application.version_code})"),
+                    ("UID", application.uid),
+                    ("Type", f"{application.kind}  |  {'Enabled' if application.enabled else 'Disabled'}  |  {'Removable' if application.removable else 'Protected'}  |  {'Keep alive' if details.keep_alive else 'On demand'}"),
+                    ("Vendor", application.vendor),
+                    ("Code path", application.code_path),
+                    ("Data path", details.data_directory or details.database_directory or "Unavailable"),
+                ))
+                imgui.end_tab_item()
+            visible, _ = imgui.begin_tab_item(f"Abilities ({len(details.abilities):,})")
+            if visible:
+                if imgui.begin_table("application-abilities", 5, TABLE_FLAGS, (0.0, 132.0)):
+                    for column in ("ABILITY", "MODULE", "TYPE", "VISIBLE", "LAUNCHER"):
+                        imgui.table_setup_column(column, imgui.TableColumnFlags_.width_stretch)
+                    imgui.table_headers_row()
+                    for ability in details.abilities:
+                        imgui.table_next_row()
+                        imgui.table_next_column(); imgui.text(ability.name)
+                        imgui.table_next_column(); imgui.text(ability.module)
+                        imgui.table_next_column(); imgui.text(ability.kind)
+                        imgui.table_next_column(); imgui.text("Yes" if ability.visible else "No")
+                        imgui.table_next_column(); imgui.text("Yes" if ability.launcher else "No")
+                    imgui.end_table()
+                imgui.end_tab_item()
+            visible, _ = imgui.begin_tab_item(f"Modules ({len(details.modules):,})")
+            if visible:
+                if imgui.begin_table("application-modules", 4, TABLE_FLAGS, (0.0, 132.0)):
+                    for column in ("MODULE", "MAIN ABILITY", "TYPE", "HAP PATH"):
+                        imgui.table_setup_column(column, imgui.TableColumnFlags_.width_stretch)
+                    imgui.table_headers_row()
+                    for module in details.modules:
+                        imgui.table_next_row()
+                        imgui.table_next_column(); imgui.text(module.name)
+                        imgui.table_next_column(); imgui.text(module.main_ability or "-")
+                        imgui.table_next_column(); imgui.text(str(module.module_type))
+                        imgui.table_next_column(); imgui.text(one_line(module.hap_path, 72))
+                    imgui.end_table()
+                imgui.end_tab_item()
+            visible, _ = imgui.begin_tab_item(f"Permissions ({len(details.permissions):,})")
+            if visible:
+                for permission in details.permissions:
+                    imgui.bullet_text(permission)
+                if not details.permissions:
+                    imgui.text_colored(palette(self.dark)["muted"], "No requested permissions were reported.")
+                imgui.end_tab_item()
+            imgui.end_tab_bar()
+        imgui.end_child()
+
+    def _load_applications(self) -> None:
+        if self.application_busy:
+            return
+        self.application_busy = True
+        self.application_error = ""
+        self.application_operation = "Reading installed applications..."
+
+        def worker() -> None:
+            try:
+                self.events.put(("applications", (True, self.backend.load_applications())))
+            except Exception as error:
+                self.events.put(("applications", (False, str(error))))
+
+        threading.Thread(target=worker, name="application-list", daemon=True).start()
+
+    def _complete_applications(self, success: bool, payload: Any) -> None:
+        self.application_busy = False
+        self.application_operation = ""
+        if not success:
+            self.application_error = str(payload)
+            return
+        selected_bundle = self.application_selected.bundle if self.application_selected is not None else ""
+        self.application_snapshot = payload
+        self.application_selected = next((item for item in payload.applications if item.bundle == selected_bundle), None)
+        if self.application_selected is None:
+            self.application_details = None
+        self._filter_applications(RESEARCH_TOOL_BY_KEY["applications"])
+        if self.application_selected is not None:
+            self._load_application_details(self.application_selected)
+
+    def _filter_applications(self, spec: ResearchToolSpec) -> None:
+        if self.application_snapshot is None:
+            self.applications_filtered = ()
+            return
+        view = spec.options[self.research_option]
+        self.applications_filtered = tuple(
+            application
+            for application in self.application_snapshot.applications
+            if application.matches(self.research_filter, view)
+        )
+        if self.application_selected not in self.applications_filtered:
+            self.application_selected = None
+            self.application_details = None
+
+    def _load_application_details(self, application: ApplicationEntry) -> None:
+        if self.application_details_busy:
+            return
+        self.application_details_busy = True
+        self.application_error = ""
+
+        def worker() -> None:
+            try:
+                details = self.backend.load_application_details(application)
+                self.events.put(("application-details", (True, application.bundle, details)))
+            except Exception as error:
+                self.events.put(("application-details", (False, application.bundle, str(error))))
+
+        threading.Thread(target=worker, name="application-details", daemon=True).start()
+
+    def _complete_application_details(self, success: bool, bundle: str, payload: Any) -> None:
+        self.application_details_busy = False
+        if self.application_selected is None or self.application_selected.bundle != bundle:
+            return
+        if not success:
+            self.application_details = None
+            self.application_error = str(payload)
+            return
+        self.application_details = payload
+        self.application_selected = payload.application
+        snapshot = self.application_snapshot
+        if snapshot is not None:
+            applications = tuple(payload.application if item.bundle == bundle else item for item in snapshot.applications)
+            self.application_snapshot = ApplicationSnapshot(
+                applications,
+                sum(item.state == "Running" for item in applications),
+                sum(item.kind == "System" for item in applications),
+                sum(item.enabled for item in applications),
+            )
+            self._filter_applications(RESEARCH_TOOL_BY_KEY["applications"])
+
+    def _run_application_operation(self, label: str, operation: Callable[[], None]) -> None:
+        if self.application_busy:
+            return
+        self.application_busy = True
+        self.application_error = ""
+        self.application_operation = f"{label}..."
+
+        def worker() -> None:
+            try:
+                operation()
+                self.events.put(("application-operation", (True, label, "")))
+            except Exception as error:
+                self.events.put(("application-operation", (False, label, str(error))))
+
+        threading.Thread(target=worker, name="application-operation", daemon=True).start()
+
+    def _complete_application_operation(self, success: bool, label: str, message: str) -> None:
+        self.application_busy = False
+        self.application_operation = ""
+        if not success:
+            self.application_error = message
+            self._toast(f"{label} failed: {message}", "error", 7.0)
+            return
+        self._toast(f"{label} completed", "success")
+        self._load_applications()
+
+    def _install_application(self, package: Path) -> None:
+        self._run_application_operation("Installing application", lambda: self.backend.install_application(package))
+
+    def _export_applications(self, destination: Path) -> None:
+        if self.application_snapshot is None:
+            return
+        try:
+            result = self.backend.export_applications(destination, self.application_snapshot)
+            self._toast(f"Application listing exported to {result}", "success")
+        except (OSError, RuntimeError, ValueError) as error:
+            self._toast(f"Unable to export application listing: {error}", "error")
+
 
     def _render_filesystem_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 
