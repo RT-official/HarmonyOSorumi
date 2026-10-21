@@ -30,13 +30,13 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "Runtime",
         "Inspect processes, threads, users and resource usage.",
         "Process",
-        "Filter by name or PID",
+        "Filter by name, PID, user or command",
         "State",
-        ("All states", "Running", "Sleeping", "Stopped"),
+        ("All states", "Running", "Sleeping", "Stopped", "Zombie"),
         "Refresh",
         ("PID", "USER", "PROCESS", "CPU", "MEMORY", "THREADS", "STATE"),
         "No processes loaded",
-        "Process enumeration is not connected in this preview.",
+        "Start the instance to enumerate processes through HDC.",
 
     ),
     ResearchToolSpec(
