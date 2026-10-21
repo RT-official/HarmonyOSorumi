@@ -20,6 +20,7 @@ from gui.filesystem_explorer import FileSystemEntry, FileSystemProvider, FileSys
 from gui.input_recording import InputEvent, InputRecordingProvider, RecordingSnapshot
 from gui.kernel_events import KernelEvent, KernelEventProvider, KernelEventSnapshot
 from gui.memory_inspector import GuestProcess, MemoryInspectorProvider, MemoryMapSnapshot, MemoryRegion
+from gui.process_explorer import ProcessDetails, ProcessEntry, ProcessExplorerProvider, ProcessSnapshot
 from gui.qemu_devices import QemuDeviceProvider, QemuDeviceSnapshot
 from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspace, ResearchWorkspaceSnapshot
 from gui.store import DownloadRecord, GuiStore, InstanceRecord
@@ -72,6 +73,7 @@ class EmulatorBackend:
         self._input_recording: InputRecordingProvider | None = None
         self._kernel_events: KernelEventProvider | None = None
         self._memory_inspector: MemoryInspectorProvider | None = None
+        self._process_explorer: ProcessExplorerProvider | None = None
         self._qemu_devices: QemuDeviceProvider | None = None
         self._research_workspace = ResearchWorkspace(self.root)
         self._syscall_trace: TracefsProvider | None = None
@@ -286,6 +288,7 @@ class EmulatorBackend:
         self._crash_analyzer = None
         self._filesystem = None
         self._memory_inspector = None
+        self._process_explorer = None
         self._qemu_devices = None
         self._system_properties = None
         self.stop_input_recording()
@@ -357,6 +360,43 @@ class EmulatorBackend:
     def export_filesystem(destination: Path, snapshot: FileSystemSnapshot,) -> Path:
 
         return FileSystemProvider.export_csv(destination, snapshot)
+
+    def process_explorer(self,) -> ProcessExplorerProvider:
+        """Relaciona a inspeção de processos à porta HDC da instância ativa."""
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before inspecting processes")
+
+        if not self.hdc_binary.is_file():
+
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        if self._process_explorer is None or self._process_explorer.port != snapshot.hdc_port:
+
+            self._process_explorer = ProcessExplorerProvider(
+
+                self.hdc_binary,
+                snapshot.hdc_port,
+
+            )
+
+        return self._process_explorer
+
+    def load_processes(self,) -> ProcessSnapshot:
+
+        return self.process_explorer().load()
+
+    def load_process_details(self, process: ProcessEntry,) -> ProcessDetails:
+
+        return self.process_explorer().details(process)
+
+    @staticmethod
+    def export_processes(destination: Path, snapshot: ProcessSnapshot,) -> Path:
+
+        return ProcessExplorerProvider.export_csv(destination, snapshot)
 
     def memory_inspector(self,) -> MemoryInspectorProvider:
 
