@@ -1,6 +1,12 @@
-# HarmonyOS Next Emulator
+# HarmonyOS Next Kurumi
 
-An x86-64 HarmonyOS NEXT emulator implementation based on reverse engineering of Huawei's official emulator, with support for Linux, Windows, Android, and eventually OSX hosts.
+A HarmonyOS NEXT emulator for security researchers, implemented based on reverse engineering of Huawei's official emulator, kernel, private protocols, and components, with support for Linux, Windows, Android, and eventually macOS hosts.
+
+![Main Demo](imgs/screen1.png)
+
+![SceneBoard Home Launcher Demo](imgs/screen2.png)
+
+![Research Tools Demo - Syscall Tracing](imgs/screen3.png)
 
 ## About the project
 
@@ -10,7 +16,7 @@ The Teleport transport protocol and the Express devices required for boot and gr
 
 The current implementation provides:
 
-- Boot support for the researched x86-64 HarmonyOS NEXT image
+- Boot support for the researcher version of the HarmonyOS NEXT image (with or without full root access)
 - A reconstructed `virtio` Teleport Express device for QEMU
 - An SDL and OpenGL graphical interface
 - Touch, physical keyboard, and host clipboard support
@@ -199,7 +205,7 @@ Guest behavior was correlated with `HarmonyOS-libdgles.i64`, `HarmonyOS-libdispl
 
 Comments in the Teleport device identify the procedures recovered in IDA that were used as references for registers, RPCs, interrupts, synchronization, input, and graphical composition.
 
-## Limitations
+## Limitations (AKA: Still in Development)
 
 The project still has a few limitations that I am working to resolve:
 
@@ -207,3 +213,8 @@ The project still has a few limitations that I am working to resolve:
 - Express drivers for the camera, microphone, battery, sensors, motion, and GPS have not been implemented yet
 - The host-to-guest clipboard supports ASCII characters only
 - Running Linux without KVM uses TCG and has considerably lower performance
+- Need to begin developing the Android version (it is the next step), and yes, it is entirely possible
+- Need to make it compatible with macOS
+- Look for bugs (we probably have a lot of them)
+
+![Logo](research_ida_idbs/wpp/wallpaperdefault.jpeg)
