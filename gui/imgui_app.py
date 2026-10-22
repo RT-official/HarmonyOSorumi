@@ -27,6 +27,7 @@ from gui.kernel_events import KernelEventSnapshot
 from gui.memory_inspector import MAX_DUMP_SIZE, GuestProcess, MemoryMapSnapshot, MemoryRegion
 from gui.network_monitor import NetworkPacket, NetworkSnapshot, NetworkSocket, PacketSnapshot
 from gui.process_explorer import ProcessDetails, ProcessEntry, ProcessSnapshot
+from gui.provisioning import ProvisioningProfile, ProvisioningResult, TELEPORT_RESOLUTION
 from gui.qemu_devices import QemuDevice, QemuDeviceSnapshot
 from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspaceSnapshot
 from gui.research_tools import RESEARCH_TOOL_BY_KEY, RESEARCH_TOOLS, ResearchToolSpec
@@ -273,6 +274,12 @@ class HarmonyEmulatorApp:
         self.input_event_selected: InputEvent | None = None
         self.input_operation_busy = False
         self.input_error = ""
+        self.provisioning_profiles: list[ProvisioningProfile] = []
+        self.provisioning_selected = -1
+        self.provisioning_form: dict[str, Any] = {}
+        self.provisioning_busy = False
+        self.provisioning_progress = ""
+        self.provisioning_error = ""
         self.workspace_snapshot = ResearchWorkspaceSnapshot((), ())
         self.workspace_session_index = -1
         self.workspace_artifacts: tuple[ResearchArtifact, ...] = ()
@@ -2203,6 +2210,14 @@ class HarmonyEmulatorApp:
 
                 self._complete_input_operation(*payload)
 
+            elif event == "provision-progress":
+
+                self.provisioning_progress = str(payload)
+
+            elif event == "provision-complete":
+
+                self._complete_provisioning(*payload)
+
             elif event == "workspace-import":
 
                 self._complete_workspace_import(*payload)
@@ -2953,6 +2968,10 @@ class HarmonyEmulatorApp:
 
             self._capture_screen(Path(value))
 
+        elif isinstance(target, tuple) and target[0] == "provision-wallpaper":
+
+            self.provisioning_form[target[1]] = str(value)
+
         elif isinstance(target, tuple) and target[0] == "filesystem-file":
 
             self._download_filesystem_entry(Path(value))
@@ -3440,6 +3459,10 @@ class HarmonyEmulatorApp:
             self.input_event_selected = None
             self.input_error = ""
 
+        elif key == "provisioning":
+
+            self._load_provisioning_profiles()
+
         elif key == "workspace":
 
             self._load_research_workspace(instance.id)
@@ -3532,6 +3555,12 @@ class HarmonyEmulatorApp:
         if spec.key == "recording":
 
             self._render_input_recording_modal(spec, instance)
+
+            return
+
+        if spec.key == "provisioning":
+
+            self._render_provisioning_modal(spec, instance)
 
             return
 
@@ -8970,6 +8999,411 @@ class HarmonyEmulatorApp:
         except (OSError, RuntimeError) as error:
 
             self._toast(f"Unable to export input recording: {error}", "error")
+
+    def _render_provisioning_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
+
+        if not self._begin_modal("Research Tool", (1120.0, 720.0)):
+
+            return
+
+        active = self._is_active(instance)
+        profile = (
+
+            self.provisioning_profiles[self.provisioning_selected]
+            if 0 <= self.provisioning_selected < len(self.provisioning_profiles)
+            else None
+
+        )
+
+        imgui.text(spec.title)
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "Save and apply repeatable guest locale, network, ArkWeb and wallpaper configuration.",
+
+        )
+        imgui.begin_child(
+
+            "provision-summary",
+            (0.0, 72.0),
+            imgui.ChildFlags_.borders,
+
+        )
+        values = (
+
+            ("INSTANCE", instance.name),
+            ("PROFILES", str(len(self.provisioning_profiles))),
+            ("DISPLAY", f"{TELEPORT_RESOLUTION} fixed"),
+            ("RUNTIME", "Running" if active else "Stopped"),
+
+        )
+        summary_columns = 2 if imgui.get_content_region_avail().x < 820.0 else 4
+
+        if imgui.begin_table("provision-summary-values", summary_columns):
+
+            for index, (label, value) in enumerate(values):
+
+                if index % summary_columns == 0:
+
+                    imgui.table_next_row()
+
+                imgui.table_set_column_index(index % summary_columns)
+                imgui.text_colored(palette(self.dark)["muted"], label)
+                imgui.text(value)
+
+            imgui.end_table()
+
+        imgui.end_child()
+
+        left_width = 250.0
+        imgui.begin_child(
+
+            "provision-profile-list",
+            (left_width, -52.0),
+            imgui.ChildFlags_.borders,
+
+        )
+        imgui.text("Profiles")
+        imgui.same_line(self._right_x(58.0))
+
+        if imgui.button(f"{fa.ICON_FA_PLUS}  New", (58.0, 0.0)):
+
+            self.provisioning_selected = -1
+            self._new_provisioning_form()
+
+        imgui.separator()
+        _, self.research_filter = imgui.input_text_with_hint(
+
+            "##provision-filter",
+            "Filter profiles",
+            self.research_filter,
+
+        )
+        query = self.research_filter.strip().casefold()
+
+        for index, item in enumerate(self.provisioning_profiles):
+
+            searchable = f"{item.name} {item.language} {item.locale} {item.timezone}".casefold()
+
+            if query and query not in searchable:
+
+                continue
+
+            if imgui.selectable(
+
+                f"{item.name}##profile-{item.id}",
+                index == self.provisioning_selected,
+
+            )[0]:
+
+                self._select_provisioning_profile(index)
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                f"{item.language}  |  {item.state}",
+
+            )
+
+        imgui.end_child()
+        imgui.same_line()
+        imgui.begin_child(
+
+            "provision-editor",
+            (0.0, -52.0),
+            imgui.ChildFlags_.borders,
+
+        )
+        imgui.text("Profile configuration")
+        imgui.separator()
+        form = self.provisioning_form
+        imgui.begin_disabled(self.provisioning_busy)
+        imgui.text_colored(palette(self.dark)["muted"], "NAME")
+        imgui.set_next_item_width(-1.0)
+        _, form["name"] = imgui.input_text(
+
+            "##provision-name",
+            str(form.get("name", "")),
+
+        )
+
+        field_width = max(190.0, (imgui.get_content_region_avail().x - 24.0) / 3.0)
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], "LANGUAGE")
+        imgui.set_next_item_width(field_width)
+        _, form["language"] = imgui.input_text(
+
+            "##provision-language",
+            str(form.get("language", "en-Latn-US")),
+
+        )
+        imgui.end_group()
+        imgui.same_line()
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], "LOCALE")
+        imgui.set_next_item_width(field_width)
+        _, form["locale"] = imgui.input_text(
+
+            "##provision-locale",
+            str(form.get("locale", "en-Latn-CN")),
+
+        )
+        imgui.end_group()
+        imgui.same_line()
+        imgui.begin_group()
+        imgui.text_colored(palette(self.dark)["muted"], "TIMEZONE")
+        imgui.set_next_item_width(-1.0)
+        _, form["timezone"] = imgui.input_text(
+
+            "##provision-timezone",
+            str(form.get("timezone", "America/Sao_Paulo")),
+
+        )
+        imgui.end_group()
+
+        _, form["restore_network"] = imgui.checkbox(
+
+            "Restore default guest network route",
+            bool(form.get("restore_network", True)),
+
+        )
+        _, form["ensure_arkweb"] = imgui.checkbox(
+
+            "Verify and install ArkWebCore when missing",
+            bool(form.get("ensure_arkweb", True)),
+
+        )
+        imgui.text_colored(palette(self.dark)["muted"], "WALLPAPERS")
+
+        for key, label in (("wallpaper_home", "Home screen"), ("wallpaper_lock", "Lock screen")):
+
+            imgui.set_next_item_width(-92.0)
+            _, form[key] = imgui.input_text_with_hint(
+
+                f"##{key}",
+                label,
+                str(form.get(key, "")),
+
+            )
+            imgui.same_line()
+
+            if imgui.button(f"Browse##{key}", (80.0, 0.0)):
+
+                self.file_dialog = pfd.open_file(
+
+                    f"Select {label.lower()} wallpaper",
+                    filters=["JPEG files", "*.jpg *.jpeg"],
+
+                )
+                self.file_dialog_target = ("provision-wallpaper", key)
+
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "Leave both wallpaper paths empty to preserve the current guest files.",
+
+        )
+        imgui.end_disabled()
+
+        if self.provisioning_error:
+
+            imgui.text_colored(palette(self.dark)["error"], self.provisioning_error)
+
+        elif self.provisioning_progress:
+
+            imgui.text_colored(palette(self.dark)["muted"], self.provisioning_progress)
+
+        elif profile is not None and profile.last_applied:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                f"Last applied: {profile.last_applied}",
+
+            )
+
+        imgui.end_child()
+        imgui.begin_disabled(self.provisioning_busy)
+
+        if imgui.button(f"{fa.ICON_FA_SAVE}  Save", (84.0, 30.0)):
+
+            self._save_provisioning_profile()
+
+        imgui.same_line()
+        imgui.begin_disabled(profile is None)
+
+        if imgui.button(f"{fa.ICON_FA_TRASH}  Delete", (84.0, 30.0)) and profile is not None:
+
+            self.backend.delete_provisioning_profile(profile.id)
+            self._load_provisioning_profiles()
+
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(not active)
+
+        if self._primary_button(
+
+            f"{fa.ICON_FA_PLAY}  Apply Profile",
+            (112.0, 30.0),
+
+        ):
+
+            self._apply_provisioning_profile()
+
+        imgui.end_disabled()
+        imgui.end_disabled()
+        imgui.same_line(self._right_x(78.0))
+
+        if imgui.button("Close", (78.0, 30.0)):
+
+            self._close_modal()
+
+        imgui.end_popup()
+
+    def _new_provisioning_form(self,) -> None:
+
+        self.provisioning_form = {
+
+            "id": "",
+            "name": "",
+            "language": "en-Latn-US",
+            "locale": "en-Latn-CN",
+            "timezone": "America/Sao_Paulo",
+            "restore_network": True,
+            "ensure_arkweb": True,
+            "wallpaper_home": "",
+            "wallpaper_lock": "",
+
+        }
+        self.provisioning_error = ""
+        self.provisioning_progress = ""
+
+    def _load_provisioning_profiles(self,) -> None:
+
+        self.provisioning_profiles = self.backend.provisioning_profiles()
+
+        if self.provisioning_profiles:
+
+            self._select_provisioning_profile(0)
+
+        else:
+
+            self.provisioning_selected = -1
+            self._new_provisioning_form()
+
+    def _select_provisioning_profile(self, index: int,) -> None:
+
+        self.provisioning_selected = index
+        profile = self.provisioning_profiles[index]
+        self.provisioning_form = asdict(profile)
+        self.provisioning_error = ""
+        self.provisioning_progress = ""
+
+    def _profile_from_form(self,) -> ProvisioningProfile:
+
+        form = self.provisioning_form
+
+        return ProvisioningProfile(
+
+            id=str(form.get("id", "")),
+            name=str(form.get("name", "")).strip(),
+            language=str(form.get("language", "")).strip(),
+            locale=str(form.get("locale", "")).strip(),
+            timezone=str(form.get("timezone", "")).strip(),
+            restore_network=bool(form.get("restore_network", True)),
+            ensure_arkweb=bool(form.get("ensure_arkweb", True)),
+            wallpaper_home=str(form.get("wallpaper_home", "")).strip(),
+            wallpaper_lock=str(form.get("wallpaper_lock", "")).strip(),
+            created_at=str(form.get("created_at", "")),
+            last_applied=str(form.get("last_applied", "")),
+
+        )
+
+    def _save_provisioning_profile(self,) -> ProvisioningProfile | None:
+
+        try:
+
+            saved = self.backend.save_provisioning_profile(self._profile_from_form())
+            self.provisioning_profiles = self.backend.provisioning_profiles()
+            self.provisioning_selected = next(
+
+                index
+                for index, item in enumerate(self.provisioning_profiles)
+                if item.id == saved.id
+
+            )
+            self._select_provisioning_profile(self.provisioning_selected)
+            self._toast("Provisioning profile saved", "success")
+
+            return saved
+
+        except (OSError, ValueError) as error:
+
+            self.provisioning_error = str(error)
+
+            return None
+
+    def _apply_provisioning_profile(self,) -> None:
+
+        if self.provisioning_busy:
+
+            return
+
+        profile = self._save_provisioning_profile()
+
+        if profile is None:
+
+            return
+
+        self.provisioning_busy = True
+        self.provisioning_error = ""
+        self.provisioning_progress = "Applying profile..."
+
+        def worker() -> None:
+
+            try:
+
+                result = self.backend.apply_provisioning_profile(
+
+                    profile,
+                    lambda message: self.events.put(("provision-progress", message)),
+
+                )
+                self.events.put(("provision-complete", (True, result)))
+
+            except Exception as error:
+
+                self.events.put(("provision-complete", (False, str(error))))
+
+        threading.Thread(
+
+            target=worker,
+            name="apply-provisioning-profile",
+            daemon=True,
+
+        ).start()
+
+    def _complete_provisioning(self, success: bool, payload: Any,) -> None:
+
+        self.provisioning_busy = False
+
+        if not success:
+
+            self.provisioning_error = str(payload)
+            self._toast(f"Unable to apply provisioning profile: {payload}", "error")
+
+            return
+
+        result: ProvisioningResult = payload
+        self._load_provisioning_profiles()
+        self.provisioning_progress = "Profile applied"
+        message = "Provisioning profile applied"
+
+        if result.restart_required:
+
+            message += "; restart the guest to publish locale changes"
+
+        self._toast(message, "success", 7.0)
 
     def _render_research_workspace_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 

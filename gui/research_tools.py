@@ -260,7 +260,7 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "New Profile",
         ("PROFILE", "LOCALE", "RESOLUTION", "NETWORK", "ARK", "WALLPAPER"),
         "No provisioning profiles",
-        "Profile creation and application are not connected in this preview.",
+        "Create a profile to apply repeatable guest configuration.",
 
     ),
     ResearchToolSpec(
