@@ -8,6 +8,7 @@ import threading
 import time
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime
 from http.client import HTTPException
 from pathlib import Path
 from typing import Callable
@@ -25,6 +26,7 @@ from gui.kernel_events import KernelEvent, KernelEventProvider, KernelEventSnaps
 from gui.memory_inspector import GuestProcess, MemoryInspectorProvider, MemoryMapSnapshot, MemoryRegion
 from gui.network_monitor import NetworkMonitorProvider, NetworkSnapshot, PacketSnapshot
 from gui.process_explorer import ProcessDetails, ProcessEntry, ProcessExplorerProvider, ProcessSnapshot
+from gui.provisioning import ProvisioningProfile, ProvisioningProvider, ProvisioningResult, ProvisioningStore
 from gui.qemu_devices import QemuDeviceProvider, QemuDeviceSnapshot
 from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspace, ResearchWorkspaceSnapshot
 from gui.store import DownloadRecord, GuiStore, InstanceRecord
@@ -82,6 +84,7 @@ class EmulatorBackend:
         self._memory_inspector: MemoryInspectorProvider | None = None
         self._network_monitor: NetworkMonitorProvider | None = None
         self._process_explorer: ProcessExplorerProvider | None = None
+        self._provisioning_store = ProvisioningStore(self.root)
         self._qemu_devices: QemuDeviceProvider | None = None
         self._research_workspace = ResearchWorkspace(self.root)
         self._syscall_trace: TracefsProvider | None = None
@@ -788,6 +791,37 @@ class EmulatorBackend:
     def export_input_recording(destination: Path, events: list[InputEvent],) -> Path:
 
         return InputRecordingProvider.export_json(destination, events)
+
+    def provisioning_profiles(self,) -> list[ProvisioningProfile]:
+
+        return self._provisioning_store.profiles()
+
+    def save_provisioning_profile(self, profile: ProvisioningProfile,) -> ProvisioningProfile:
+
+        return self._provisioning_store.upsert(profile)
+
+    def delete_provisioning_profile(self, identifier: str,) -> None:
+
+        self._provisioning_store.delete(identifier)
+
+    def apply_provisioning_profile(
+        self,
+        profile: ProvisioningProfile,
+        progress: Callable[[str], None] | None = None,
+    ) -> ProvisioningResult:
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before applying a provisioning profile")
+
+        provider = ProvisioningProvider(self.root, self.hdc_binary, snapshot.hdc_port)
+        result = provider.apply(profile, progress)
+        profile.last_applied = datetime.now().astimezone().isoformat(timespec="seconds")
+        self._provisioning_store.upsert(profile)
+
+        return result
 
     def research_workspace(self,) -> ResearchWorkspaceSnapshot:
         """Carrega sessões e artefatos sem depender do runtime do guest."""
