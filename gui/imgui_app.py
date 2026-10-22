@@ -25,6 +25,7 @@ from gui.input_recording import InputEvent, RecordingSnapshot
 from gui.imgui_theme import apply_theme, palette
 from gui.kernel_events import KernelEventSnapshot
 from gui.memory_inspector import MAX_DUMP_SIZE, GuestProcess, MemoryMapSnapshot, MemoryRegion
+from gui.network_monitor import NetworkPacket, NetworkSnapshot, NetworkSocket, PacketSnapshot
 from gui.process_explorer import ProcessDetails, ProcessEntry, ProcessSnapshot
 from gui.qemu_devices import QemuDevice, QemuDeviceSnapshot
 from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspaceSnapshot
@@ -209,6 +210,22 @@ class HarmonyEmulatorApp:
         self.harmony_logs_rendered_count = 0
         self.harmony_log_level = 0
         self.harmony_log_error = ""
+        self.network_snapshot: NetworkSnapshot | None = None
+        self.network_sockets_filtered: tuple[NetworkSocket, ...] = ()
+        self.network_selected: NetworkSocket | None = None
+        self.network_busy = False
+        self.network_error = ""
+        self.network_view = 0
+        self.network_packets = PacketSnapshot((), 0, 0, "")
+        self.network_packets_filtered: tuple[NetworkPacket, ...] = ()
+        self.network_packet_selected: NetworkPacket | None = None
+        self.network_packet_busy = False
+        self.network_packet_error = ""
+        self.network_capturing = False
+        self.network_last_packet_refresh = 0.0
+        self.network_packet_protocol = 0
+        self.network_packet_auto_scroll = True
+        self.network_packet_rendered_count = 0
         self.http_proxy = self.backend.http_proxy_snapshot()
         self.http_proxy_filtered: tuple[HttpFlow, ...] = ()
         self.http_proxy_selected: HttpFlow | None = None
@@ -373,6 +390,7 @@ class HarmonyEmulatorApp:
 
         self._drain_events()
         self._refresh_harmony_logs()
+        self._poll_network_capture()
         self._poll_http_proxy()
         self._refresh_kernel_events()
         self._refresh_input_recording()
@@ -2129,6 +2147,18 @@ class HarmonyEmulatorApp:
 
                 self._complete_application_operation(*payload)
 
+            elif event == "network-sockets":
+
+                self._complete_network_sockets(*payload)
+
+            elif event == "network-packets":
+
+                self._complete_network_packets(*payload)
+
+            elif event == "network-capture":
+
+                self._complete_network_capture(*payload)
+
             elif event == "http-proxy":
 
                 self._complete_http_proxy(*payload)
@@ -2943,6 +2973,18 @@ class HarmonyEmulatorApp:
 
             self._export_applications(Path(value))
 
+        elif isinstance(target, tuple) and target[0] == "network-sockets":
+
+            self._export_network_sockets(Path(value))
+
+        elif isinstance(target, tuple) and target[0] == "network-packets":
+
+            self._export_network_packets(Path(value))
+
+        elif isinstance(target, tuple) and target[0] == "network-pcap":
+
+            self._save_network_capture(Path(value))
+
         elif isinstance(target, tuple) and target[0] == "http-proxy-csv":
 
             self._export_http_proxy_csv(Path(value))
@@ -3303,6 +3345,27 @@ class HarmonyEmulatorApp:
             self.harmony_log_level = 0
             self.harmony_log_error = ""
 
+        elif key == "network":
+
+            self.network_snapshot = None
+            self.network_sockets_filtered = ()
+            self.network_selected = None
+            self.network_busy = False
+            self.network_error = ""
+            self.network_view = 0
+            self.network_packets = self.backend.network_packets()
+            self.network_packets_filtered = self.network_packets.packets
+            self.network_packet_selected = None
+            self.network_packet_busy = False
+            self.network_packet_error = ""
+            self.network_capturing = False
+            self.network_packet_protocol = 0
+            self.network_packet_rendered_count = len(self.network_packets.packets)
+
+            if self._is_active(instance):
+
+                self._load_network_sockets()
+
         elif key == "http-proxy":
 
             self.http_proxy = self.backend.http_proxy_snapshot()
@@ -3415,6 +3478,12 @@ class HarmonyEmulatorApp:
         if spec.key == "logs":
 
             self._render_harmony_logs_modal(spec, instance)
+
+            return
+
+        if spec.key == "network":
+
+            self._render_network_monitor_modal(spec, instance)
 
             return
 
@@ -4496,6 +4565,384 @@ class HarmonyEmulatorApp:
         except (OSError, RuntimeError, ValueError) as error:
             self._toast(f"Unable to export application listing: {error}", "error")
 
+
+    def _render_network_monitor_modal(self, spec: ResearchToolSpec, instance: InstanceRecord) -> None:
+        display = imgui.get_io().display_size
+        size = (min(1180.0, max(760.0, display.x - 32.0)), min(760.0, max(620.0, display.y - 48.0)))
+        if not self._begin_modal("Research Tool", size):
+            return
+        active = self._is_active(instance)
+        snapshot = self.network_snapshot
+
+        imgui.text(spec.title)
+        imgui.text_colored(palette(self.dark)["muted"], "Inspect guest sockets or capture packets directly from the QEMU network backend.")
+        if imgui.begin_tab_bar("network-monitor-tabs"):
+            visible, _ = imgui.begin_tab_item("Sockets")
+            if visible:
+                self.network_view = 0
+                imgui.end_tab_item()
+            visible, _ = imgui.begin_tab_item("Packets")
+            if visible:
+                self.network_view = 1
+                imgui.end_tab_item()
+            imgui.end_tab_bar()
+        if self.network_view == 1:
+            self._render_network_packets(instance)
+            imgui.end_popup()
+            return
+        imgui.begin_child("network-summary", (0.0, 72.0), imgui.ChildFlags_.borders)
+        values = (
+            ("INSTANCE", instance.name),
+            ("SOCKETS", f"{len(snapshot.sockets):,}" if snapshot is not None else "-"),
+            ("TCP / UDP / UNIX", f"{snapshot.tcp:,} / {snapshot.udp:,} / {snapshot.unix:,}" if snapshot is not None else "-"),
+            ("PROCESS OWNERS", f"{snapshot.owned:,}" if snapshot is not None else "-"),
+        )
+        width = max(170.0, imgui.get_content_region_avail().x / 4.0)
+        for index, (label, value) in enumerate(values):
+            imgui.begin_group(); imgui.text_colored(palette(self.dark)["muted"], label); imgui.text(value); imgui.end_group()
+            if index < 3:
+                imgui.same_line((index + 1) * width)
+        imgui.end_child()
+
+        imgui.set_next_item_width(max(280.0, imgui.get_content_region_avail().x - 326.0))
+        changed, self.research_filter = imgui.input_text_with_hint("##network-filter", spec.filter_hint, self.research_filter)
+        imgui.same_line()
+        imgui.set_next_item_width(150.0)
+        option_changed, self.research_option = imgui.combo("##network-protocol", self.research_option, spec.options)
+        imgui.same_line()
+        imgui.begin_disabled(self.network_busy or not active)
+        if imgui.button(f"{fa.ICON_FA_SYNC}  Refresh", (108.0, 0.0)):
+            self._load_network_sockets()
+        imgui.end_disabled()
+        if changed or option_changed:
+            self._filter_network_sockets(spec)
+
+        table_height = max(250.0, imgui.get_content_region_avail().y - 170.0)
+        if imgui.begin_table("network-sockets", len(spec.columns), TABLE_FLAGS, (0.0, table_height)):
+            widths = (0.65, 1.65, 1.65, 1.2, 0.9, 0.75)
+            for column, column_width in zip(spec.columns, widths):
+                imgui.table_setup_column(column, imgui.TableColumnFlags_.width_stretch, column_width)
+            imgui.table_headers_row()
+            clipper = imgui.ListClipper()
+            clipper.begin(len(self.network_sockets_filtered))
+            while clipper.step():
+                for index in range(clipper.display_start, clipper.display_end):
+                    socket = self.network_sockets_filtered[index]
+                    imgui.push_id(f"network-{index}-{socket.inode}")
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+                    selected = self.network_selected == socket
+                    clicked, _ = imgui.selectable(socket.protocol, selected, imgui.SelectableFlags_.span_all_columns, ImVec2(0.0, 24.0))
+                    if clicked:
+                        self.network_selected = socket
+                    imgui.table_next_column(); imgui.text(one_line(socket.local, 80))
+                    if imgui.is_item_hovered(): imgui.set_tooltip(socket.local)
+                    imgui.table_next_column(); imgui.text(one_line(socket.remote, 80))
+                    if imgui.is_item_hovered(): imgui.set_tooltip(socket.remote)
+                    imgui.table_next_column(); imgui.text(f"{socket.process or 'Unknown'} ({socket.pid or '-'})")
+                    imgui.table_next_column(); imgui.text(socket.state)
+                    imgui.table_next_column(); imgui.text(format_bytes(socket.queued_bytes))
+                    imgui.pop_id()
+            imgui.end_table()
+
+        selected = self.network_selected
+        imgui.begin_child("network-details", (0.0, 64.0), imgui.ChildFlags_.borders)
+        if selected is None:
+            imgui.text_colored(palette(self.dark)["muted"], "Select a socket to inspect its owner, inode and queue counters.")
+        else:
+            imgui.text(f"{selected.protocol}  |  {selected.process or 'Unknown process'}  |  PID {selected.pid or '-'}  |  UID {selected.uid}  |  Inode {selected.inode}")
+            imgui.text_colored(palette(self.dark)["muted"], f"TX queue: {format_bytes(selected.tx_queue)}  |  RX queue: {format_bytes(selected.rx_queue)}")
+        imgui.end_child()
+
+        if self.network_error:
+            imgui.text_colored(palette(self.dark)["error"], one_line(self.network_error, 170))
+        elif self.network_busy:
+            imgui.text_colored(palette(self.dark)["muted"], "Reading guest socket tables and process descriptors...")
+        elif snapshot is not None:
+            imgui.text_colored(palette(self.dark)["muted"], f"Showing {len(self.network_sockets_filtered):,} of {len(snapshot.sockets):,} sockets  |  Captured {timestamp(snapshot.captured_at)}")
+        elif not active:
+            imgui.text_colored(palette(self.dark)["error"], "Start this instance before inspecting network sockets.")
+        else:
+            imgui.text_colored(palette(self.dark)["muted"], spec.empty_detail)
+
+        imgui.begin_disabled(snapshot is None or self.network_busy)
+        if imgui.button(f"{fa.ICON_FA_DOWNLOAD}  Export CSV", (108.0, 30.0)):
+            destination = Path.home() / "Downloads" / "harmony-network-sockets.csv"
+            self.file_dialog = pfd.save_file("Export network sockets", str(destination))
+            self.file_dialog_target = ("network-sockets", "export")
+        imgui.end_disabled()
+        imgui.same_line(self._right_x(78.0))
+        if imgui.button("Close", (78.0, 30.0)):
+            self._close_modal()
+        imgui.end_popup()
+
+    def _load_network_sockets(self) -> None:
+        if self.network_busy:
+            return
+        self.network_busy = True
+        self.network_error = ""
+
+        def worker() -> None:
+            try:
+                self.events.put(("network-sockets", (True, self.backend.load_network_sockets())))
+            except Exception as error:
+                self.events.put(("network-sockets", (False, str(error))))
+
+        threading.Thread(target=worker, name="network-sockets", daemon=True).start()
+
+    def _complete_network_sockets(self, success: bool, payload: Any) -> None:
+        self.network_busy = False
+        if not success:
+            self.network_error = str(payload)
+            return
+        selected_inode = self.network_selected.inode if self.network_selected is not None else None
+        self.network_snapshot = payload
+        self.network_selected = next((socket for socket in payload.sockets if socket.inode == selected_inode), None)
+        self._filter_network_sockets(RESEARCH_TOOL_BY_KEY["network"])
+
+    def _filter_network_sockets(self, spec: ResearchToolSpec) -> None:
+        if self.network_snapshot is None:
+            self.network_sockets_filtered = ()
+            self.network_selected = None
+            return
+        protocol = spec.options[self.research_option]
+        self.network_sockets_filtered = tuple(
+            socket for socket in self.network_snapshot.sockets if socket.matches(self.research_filter, protocol)
+        )
+        if self.network_selected not in self.network_sockets_filtered:
+            self.network_selected = None
+
+    def _export_network_sockets(self, destination: Path) -> None:
+        if self.network_snapshot is None:
+            return
+        try:
+            filtered = NetworkSnapshot(
+                self.network_sockets_filtered,
+                sum(socket.protocol == "TCP" for socket in self.network_sockets_filtered),
+                sum(socket.protocol == "UDP" for socket in self.network_sockets_filtered),
+                sum(socket.protocol == "UNIX" for socket in self.network_sockets_filtered),
+                sum(socket.pid > 0 for socket in self.network_sockets_filtered),
+                self.network_snapshot.captured_at,
+            )
+            result = self.backend.export_network_sockets(destination, filtered)
+            self._toast(f"Network socket listing exported to {result}", "success")
+        except (OSError, RuntimeError, ValueError) as error:
+            self._toast(f"Unable to export network sockets: {error}", "error")
+
+    def _render_network_packets(self, instance: InstanceRecord) -> None:
+        active = self._is_active(instance)
+        snapshot = self.network_packets
+        protocols = ("All protocols", "TLS", "QUIC", "TCP", "UDP", "ICMP", "ICMPv6", "ARP")
+
+        imgui.begin_child("network-packet-summary", (0.0, 72.0), imgui.ChildFlags_.borders)
+        values = (
+            ("INSTANCE", instance.name),
+            ("CAPTURE", "Running" if self.network_capturing else "Stopped"),
+            ("PACKETS", f"{snapshot.total:,}"),
+            ("DISPLAYED / DROPPED", f"{len(snapshot.packets):,} / {snapshot.dropped:,}"),
+        )
+        width = max(170.0, imgui.get_content_region_avail().x / 4.0)
+        for index, (label, value) in enumerate(values):
+            imgui.begin_group(); imgui.text_colored(palette(self.dark)["muted"], label); imgui.text(value); imgui.end_group()
+            if index < 3:
+                imgui.same_line((index + 1) * width)
+        imgui.end_child()
+
+        imgui.set_next_item_width(max(250.0, imgui.get_content_region_avail().x - 568.0))
+        changed, self.research_filter = imgui.input_text_with_hint("##packet-filter", "Filter protocol, address, port or packet details", self.research_filter)
+        imgui.same_line()
+        imgui.set_next_item_width(126.0)
+        protocol_changed, self.network_packet_protocol = imgui.combo("##packet-protocol", self.network_packet_protocol, protocols)
+        imgui.same_line()
+        imgui.begin_disabled(not active or self.network_capturing)
+        if self._primary_button(f"{fa.ICON_FA_CIRCLE}  Capture", (100.0, 0.0)):
+            self._start_network_capture()
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(not self.network_capturing)
+        if imgui.button(f"{fa.ICON_FA_STOP}  Stop", (78.0, 0.0)):
+            self._stop_network_capture()
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(self.network_packet_busy or not snapshot.capture_path)
+        if imgui.button(f"{fa.ICON_FA_SYNC}  Refresh", (98.0, 0.0)):
+            self._load_network_packets()
+        imgui.end_disabled()
+        if changed or protocol_changed:
+            self._filter_network_packets(protocols)
+
+        table_height = max(220.0, imgui.get_content_region_avail().y - 245.0)
+        if imgui.begin_table("network-packets", 7, TABLE_FLAGS, (0.0, table_height)):
+            widths = (0.45, 0.85, 0.65, 1.45, 1.45, 0.55, 1.8)
+            for column, column_width in zip(("NO.", "TIME", "PROTOCOL", "SOURCE", "DESTINATION", "LENGTH", "INFO"), widths):
+                imgui.table_setup_column(column, imgui.TableColumnFlags_.width_stretch, column_width)
+            imgui.table_headers_row()
+            clipper = imgui.ListClipper()
+            clipper.begin(len(self.network_packets_filtered))
+            while clipper.step():
+                for index in range(clipper.display_start, clipper.display_end):
+                    packet = self.network_packets_filtered[index]
+                    imgui.push_id(f"packet-{packet.number}")
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+                    clicked, _ = imgui.selectable(str(packet.number), self.network_packet_selected == packet, imgui.SelectableFlags_.span_all_columns, ImVec2(0.0, 24.0))
+                    if clicked:
+                        self.network_packet_selected = packet
+                    imgui.table_next_column(); imgui.text(packet.timestamp)
+                    imgui.table_next_column(); imgui.text(packet.protocol)
+                    imgui.table_next_column(); imgui.text(one_line(packet.source, 70))
+                    if imgui.is_item_hovered(): imgui.set_tooltip(packet.source)
+                    imgui.table_next_column(); imgui.text(one_line(packet.destination, 70))
+                    if imgui.is_item_hovered(): imgui.set_tooltip(packet.destination)
+                    imgui.table_next_column(); imgui.text(str(packet.length))
+                    imgui.table_next_column(); imgui.text(one_line(packet.info, 120))
+                    if imgui.is_item_hovered(): imgui.set_tooltip(packet.info)
+                    imgui.pop_id()
+            if self.network_packet_auto_scroll and len(self.network_packets_filtered) > self.network_packet_rendered_count:
+                imgui.set_scroll_here_y(1.0)
+            self.network_packet_rendered_count = len(self.network_packets_filtered)
+            imgui.end_table()
+
+        imgui.begin_child("network-packet-details", (0.0, 132.0), imgui.ChildFlags_.borders)
+        packet = self.network_packet_selected
+        if packet is None:
+            imgui.text_colored(palette(self.dark)["muted"], "Select a packet to inspect its decoded fields and payload.")
+        else:
+            imgui.text(f"Packet {packet.number}  |  {packet.protocol}  |  {packet.source} -> {packet.destination}  |  {packet.length} bytes")
+            imgui.text_colored(palette(self.dark)["muted"], packet.info)
+            imgui.separator()
+            imgui.input_text_multiline("##packet-payload", self._packet_payload_text(packet.payload), (-1.0, 76.0), imgui.InputTextFlags_.read_only)
+        imgui.end_child()
+
+        if self.network_packet_error:
+            imgui.text_colored(palette(self.dark)["error"], one_line(self.network_packet_error, 170))
+        elif self.network_packet_busy:
+            imgui.text_colored(palette(self.dark)["muted"], "Reading captured packets...")
+        elif not active:
+            imgui.text_colored(palette(self.dark)["error"], "Start this instance before capturing packets.")
+        elif snapshot.capture_path:
+            imgui.text_colored(palette(self.dark)["muted"], one_line(snapshot.capture_path, 150))
+
+        _, self.network_packet_auto_scroll = imgui.checkbox("Follow new packets", self.network_packet_auto_scroll)
+        imgui.same_line()
+        imgui.begin_disabled(not snapshot.packets)
+        if imgui.button("Export CSV", (92.0, 30.0)):
+            self.file_dialog = pfd.save_file("Export packet index", str(Path.home() / "Downloads" / "harmony-packets.csv"))
+            self.file_dialog_target = ("network-packets", "export")
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(not snapshot.capture_path or self.network_capturing)
+        if imgui.button("Save PCAP", (92.0, 30.0)):
+            self.file_dialog = pfd.save_file("Save packet capture", str(Path.home() / "Downloads" / "harmony-capture.pcap"))
+            self.file_dialog_target = ("network-pcap", "save")
+        imgui.end_disabled()
+        if self.network_capturing and imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
+            imgui.set_tooltip("Stop the capture before saving the finalized PCAP file.")
+        imgui.same_line(self._right_x(78.0))
+        if imgui.button("Close", (78.0, 30.0)):
+            self._close_modal()
+
+    def _start_network_capture(self) -> None:
+        if self.network_packet_busy:
+            return
+        self.network_packet_busy = True
+        self.network_packet_error = ""
+        def worker() -> None:
+            try:
+                path = self.backend.start_network_capture()
+                self.events.put(("network-capture", (True, "started", str(path))))
+            except Exception as error:
+                self.events.put(("network-capture", (False, "started", str(error))))
+        threading.Thread(target=worker, name="network-capture-start", daemon=True).start()
+
+    def _stop_network_capture(self) -> None:
+        if self.network_packet_busy:
+            return
+        self.network_packet_busy = True
+        def worker() -> None:
+            try:
+                path = self.backend.stop_network_capture()
+                self.events.put(("network-capture", (True, "stopped", str(path or ""))))
+            except Exception as error:
+                self.events.put(("network-capture", (False, "stopped", str(error))))
+        threading.Thread(target=worker, name="network-capture-stop", daemon=True).start()
+
+    def _complete_network_capture(self, success: bool, action: str, payload: str) -> None:
+        self.network_packet_busy = False
+        if not success:
+            self.network_packet_error = payload
+            return
+        self.network_capturing = action == "started"
+        if action == "started":
+            self.network_packets = PacketSnapshot((), 0, 0, payload)
+            self.network_packets_filtered = ()
+            self.network_packet_selected = None
+            self.network_packet_rendered_count = 0
+        self.network_last_packet_refresh = 0.0
+        self._load_network_packets()
+
+    def _poll_network_capture(self) -> None:
+        if not self.network_capturing or self.network_packet_busy:
+            return
+        now = time.monotonic()
+        if now - self.network_last_packet_refresh < 0.75:
+            return
+        self.network_last_packet_refresh = now
+        self._load_network_packets()
+
+    def _load_network_packets(self) -> None:
+        if self.network_packet_busy:
+            return
+        self.network_packet_busy = True
+        def worker() -> None:
+            try:
+                self.events.put(("network-packets", (True, self.backend.network_packets())))
+            except Exception as error:
+                self.events.put(("network-packets", (False, str(error))))
+        threading.Thread(target=worker, name="network-packet-read", daemon=True).start()
+
+    def _complete_network_packets(self, success: bool, payload: Any) -> None:
+        self.network_packet_busy = False
+        if not success:
+            self.network_packet_error = str(payload)
+            return
+        selected_number = self.network_packet_selected.number if self.network_packet_selected is not None else None
+        self.network_packets = payload
+        self.network_packet_selected = next((packet for packet in payload.packets if packet.number == selected_number), None)
+        self._filter_network_packets(("All protocols", "TLS", "QUIC", "TCP", "UDP", "ICMP", "ICMPv6", "ARP"))
+
+    def _filter_network_packets(self, protocols: tuple[str, ...]) -> None:
+        protocol = protocols[self.network_packet_protocol]
+        self.network_packets_filtered = tuple(packet for packet in self.network_packets.packets if packet.matches(self.research_filter, protocol))
+        if self.network_packet_selected not in self.network_packets_filtered:
+            self.network_packet_selected = None
+
+    def _export_network_packets(self, destination: Path) -> None:
+        snapshot = PacketSnapshot(self.network_packets_filtered, len(self.network_packets_filtered), 0, self.network_packets.capture_path)
+        try:
+            result = self.backend.export_network_packets(destination, snapshot)
+            self._toast(f"Packet index exported to {result}", "success")
+        except (OSError, RuntimeError, ValueError) as error:
+            self._toast(f"Unable to export packet index: {error}", "error")
+
+    def _save_network_capture(self, destination: Path) -> None:
+        try:
+            source = Path(self.network_packets.capture_path)
+            result = self.backend.save_network_capture(source, destination)
+            self._toast(f"Packet capture saved to {result}", "success")
+        except (OSError, RuntimeError, ValueError) as error:
+            self._toast(f"Unable to save packet capture: {error}", "error")
+
+    def _packet_payload_text(payload: bytes) -> str:
+        if not payload:
+            return "No application payload in this packet."
+        lines: list[str] = []
+        for offset in range(0, len(payload), 16):
+            block = payload[offset:offset + 16]
+            hexadecimal = " ".join(f"{byte:02x}" for byte in block)
+            readable = "".join(chr(byte) if 32 <= byte < 127 else "." for byte in block)
+            lines.append(f"{offset:04x}  {hexadecimal:<47}  {readable}")
+        return "\n".join(lines)
 
     def _render_http_proxy_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 
