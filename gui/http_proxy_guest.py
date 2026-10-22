@@ -47,9 +47,9 @@ class GuestProxyRouter:
         guest_backup = f"/data/local/tmp/harmony-proxy-backup-{stamp}"
         backup.mkdir(parents=True, exist_ok=False)
 
-        # O NetConnManager mantém os valores em memória. Ele precisa ficar parado
-        # enquanto o banco é copiado e substituído para não recriar o WAL antigo.
-        self._stop_netmanager()
+        # O DistributedData mantém o banco aberto, enquanto o NetConnManager
+        # mantém o proxy em memória. Ambos precisam parar antes da substituição.
+        self._stop_services()
         try:
             self._backup(backup, guest_backup)
             database = backup / "modified-settingsdata.db"
@@ -61,7 +61,9 @@ class GuestProxyRouter:
             self._restore_emergency(guest_backup)
             raise
         finally:
-            self._start_netmanager()
+            self._start_services()
+
+        self._publish_proxy_change()
 
     def restore(self) -> None:
         if not self.state_path.is_file():
@@ -69,7 +71,7 @@ class GuestProxyRouter:
         state = self._read_state()
         current = state.backup / "current-settingsdata.db"
 
-        self._stop_netmanager()
+        self._stop_services()
         try:
             self._receive_database(current)
             self._restore_values(current, state.values)
@@ -80,7 +82,9 @@ class GuestProxyRouter:
             self._restore_emergency(state.guest_backup)
             raise
         finally:
-            self._start_netmanager()
+            self._start_services()
+
+        self._publish_proxy_change()
 
     def open_certificate_installer(self, certificate: Path) -> str:
         if not certificate.is_file():
@@ -191,11 +195,28 @@ class GuestProxyRouter:
         result = open_hdc_shell(self.binary, self.port, [f"if [ -e {path} ]; then echo yes; fi"])
         return result.stdout.strip() == "yes"
 
-    def _stop_netmanager(self) -> None:
-        open_hdc_shell(self.binary, self.port, ["begetctl stop_service netmanager"])
+    def _stop_services(self) -> None:
+        command = "begetctl stop_service netmanager && begetctl stop_service distributeddata"
+        open_hdc_shell(self.binary, self.port, [command])
 
-    def _start_netmanager(self) -> None:
-        open_hdc_shell(self.binary, self.port, ["begetctl start_service netmanager"])
+    def _start_services(self) -> None:
+        command = (
+            "begetctl start_service distributeddata && sleep 2 && "
+            "begetctl start_service netmanager"
+        )
+        open_hdc_shell(self.binary, self.port, [command])
+
+    def _publish_proxy_change(self) -> None:
+        command = (
+            "for attempt in 1 2 3 4 5; do "
+            "if pidof netmanager >/dev/null; then sleep 1; break; fi; "
+            "sleep 1; "
+            "done && "
+            "cem publish -e usual.event.HTTP_PROXY_CHANGE -d 'Global HttpProxy Changed'"
+        )
+        result = open_hdc_shell(self.binary, self.port, [command])
+        if "successfully" not in result.stdout:
+            raise RuntimeError("HarmonyOS did not publish the global HTTP proxy change event")
 
     def _write_state(self, state: GuestProxyState) -> None:
         content = {
