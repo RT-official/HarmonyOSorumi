@@ -23,6 +23,7 @@ from gui.http_proxy import HttpFlow, HttpProxyProvider, HttpProxySnapshot
 from gui.input_recording import InputEvent, InputRecordingProvider, RecordingSnapshot
 from gui.kernel_events import KernelEvent, KernelEventProvider, KernelEventSnapshot
 from gui.memory_inspector import GuestProcess, MemoryInspectorProvider, MemoryMapSnapshot, MemoryRegion
+from gui.network_monitor import NetworkMonitorProvider, NetworkSnapshot, PacketSnapshot
 from gui.process_explorer import ProcessDetails, ProcessEntry, ProcessExplorerProvider, ProcessSnapshot
 from gui.qemu_devices import QemuDeviceProvider, QemuDeviceSnapshot
 from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspace, ResearchWorkspaceSnapshot
@@ -79,6 +80,7 @@ class EmulatorBackend:
         self._input_recording: InputRecordingProvider | None = None
         self._kernel_events: KernelEventProvider | None = None
         self._memory_inspector: MemoryInspectorProvider | None = None
+        self._network_monitor: NetworkMonitorProvider | None = None
         self._process_explorer: ProcessExplorerProvider | None = None
         self._qemu_devices: QemuDeviceProvider | None = None
         self._research_workspace = ResearchWorkspace(self.root)
@@ -297,6 +299,8 @@ class EmulatorBackend:
         self.stop_harmony_logs()
         self.stop_http_proxy()
         self._memory_inspector = None
+        self.stop_network_capture()
+        self._network_monitor = None
         self._process_explorer = None
         self._qemu_devices = None
         self._system_properties = None
@@ -369,6 +373,70 @@ class EmulatorBackend:
     def export_filesystem(destination: Path, snapshot: FileSystemSnapshot,) -> Path:
 
         return FileSystemProvider.export_csv(destination, snapshot)
+
+    def network_monitor(self,) -> NetworkMonitorProvider:
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before inspecting network sockets")
+
+        if not self.hdc_binary.is_file():
+
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        if self._network_monitor is None or self._network_monitor.port != snapshot.hdc_port:
+
+            self._network_monitor = NetworkMonitorProvider(
+
+                self.hdc_binary,
+                snapshot.hdc_port,
+                snapshot.qmp_port,
+                self.root / "runtime" / "captures",
+
+            )
+
+        return self._network_monitor
+
+    def load_network_sockets(self,) -> NetworkSnapshot:
+
+        return self.network_monitor().load()
+
+    @staticmethod
+    def export_network_sockets(destination: Path, snapshot: NetworkSnapshot,) -> Path:
+
+        return NetworkMonitorProvider.export_csv(destination, snapshot)
+
+    def start_network_capture(self,) -> Path:
+
+        return self.network_monitor().start_capture()
+
+    def stop_network_capture(self,) -> Path | None:
+
+        if self._network_monitor is None:
+
+            return None
+
+        return self._network_monitor.stop_capture()
+
+    def network_packets(self,) -> PacketSnapshot:
+
+        if self._network_monitor is None:
+
+            return PacketSnapshot((), 0, 0, "")
+
+        return self._network_monitor.packets()
+
+    @staticmethod
+    def export_network_packets(destination: Path, snapshot: PacketSnapshot,) -> Path:
+
+        return NetworkMonitorProvider.export_packets_csv(destination, snapshot)
+
+    @staticmethod
+    def save_network_capture(source: Path, destination: Path,) -> Path:
+
+        return NetworkMonitorProvider.save_capture(source, destination)
 
     def process_explorer(self,) -> ProcessExplorerProvider:
         """Relaciona a inspeção de processos à porta HDC da instância ativa."""
@@ -967,6 +1035,7 @@ class EmulatorBackend:
 
             pass
 
+        self.stop_network_capture()
         self.stop_harmony_logs()
         self.stop_input_recording()
         self.stop_kernel_events()
