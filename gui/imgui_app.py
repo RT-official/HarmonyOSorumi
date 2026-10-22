@@ -20,6 +20,7 @@ from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.crash_analyzer import CrashArtifact, CrashReport, CrashSnapshot
 from gui.filesystem_explorer import FileSystemEntry, FileSystemProvider, FileSystemSnapshot
 from gui.harmony_logs import HarmonyLogEvent, HarmonyLogSnapshot
+from gui.http_proxy import HttpFlow, HttpProxyProvider, HttpProxySnapshot
 from gui.input_recording import InputEvent, RecordingSnapshot
 from gui.imgui_theme import apply_theme, palette
 from gui.kernel_events import KernelEventSnapshot
@@ -208,6 +209,17 @@ class HarmonyEmulatorApp:
         self.harmony_logs_rendered_count = 0
         self.harmony_log_level = 0
         self.harmony_log_error = ""
+        self.http_proxy = self.backend.http_proxy_snapshot()
+        self.http_proxy_filtered: tuple[HttpFlow, ...] = ()
+        self.http_proxy_selected: HttpFlow | None = None
+        self.http_proxy_busy = False
+        self.http_proxy_refreshing = False
+        self.http_proxy_error = ""
+        self.http_proxy_port = "8080"
+        self.http_proxy_protocol = 0
+        self.http_proxy_detail_tab = 0
+        self.http_proxy_last_refresh = 0.0
+        self.http_proxy_ca_status = ""
         self.memory_processes: tuple[GuestProcess, ...] = ()
         self.memory_process_index = 0
         self.memory_snapshot: MemoryMapSnapshot | None = None
@@ -361,6 +373,7 @@ class HarmonyEmulatorApp:
 
         self._drain_events()
         self._refresh_harmony_logs()
+        self._poll_http_proxy()
         self._refresh_kernel_events()
         self._refresh_input_recording()
         self._refresh_syscall_trace()
@@ -2116,6 +2129,18 @@ class HarmonyEmulatorApp:
 
                 self._complete_application_operation(*payload)
 
+            elif event == "http-proxy":
+
+                self._complete_http_proxy(*payload)
+
+            elif event == "http-proxy-refresh":
+
+                self._complete_http_proxy_refresh(*payload)
+
+            elif event == "http-proxy-ca":
+
+                self._complete_http_proxy_ca(*payload)
+
             elif event == "memory-maps":
 
                 self._complete_memory_maps(*payload)
@@ -2918,6 +2943,18 @@ class HarmonyEmulatorApp:
 
             self._export_applications(Path(value))
 
+        elif isinstance(target, tuple) and target[0] == "http-proxy-csv":
+
+            self._export_http_proxy_csv(Path(value))
+
+        elif isinstance(target, tuple) and target[0] == "http-proxy-har":
+
+            self._export_http_proxy_har(Path(value))
+
+        elif isinstance(target, tuple) and target[0] == "http-proxy-ca":
+
+            self._save_http_proxy_certificate(Path(value))
+
         elif isinstance(target, tuple) and target[0] == "workspace-import":
 
             self._import_workspace_artifact(Path(value))
@@ -3266,6 +3303,16 @@ class HarmonyEmulatorApp:
             self.harmony_log_level = 0
             self.harmony_log_error = ""
 
+        elif key == "http-proxy":
+
+            self.http_proxy = self.backend.http_proxy_snapshot()
+            self.http_proxy_filtered = self.http_proxy.flows
+            self.http_proxy_selected = None
+            self.http_proxy_error = self.http_proxy.error
+            self.http_proxy_protocol = 0
+            self.http_proxy_detail_tab = 0
+            self.http_proxy_port = str(self.http_proxy.listen_port)
+
         elif key == "filesystem":
 
             self.filesystem_snapshot = None
@@ -3368,6 +3415,12 @@ class HarmonyEmulatorApp:
         if spec.key == "logs":
 
             self._render_harmony_logs_modal(spec, instance)
+
+            return
+
+        if spec.key == "http-proxy":
+
+            self._render_http_proxy_modal(spec, instance)
 
             return
 
@@ -4443,6 +4496,717 @@ class HarmonyEmulatorApp:
         except (OSError, RuntimeError, ValueError) as error:
             self._toast(f"Unable to export application listing: {error}", "error")
 
+
+    def _render_http_proxy_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
+
+        display = imgui.get_io().display_size
+        size = (
+
+            min(1220.0, max(820.0, display.x - 32.0)),
+            min(800.0, max(660.0, display.y - 48.0)),
+
+        )
+
+        if not self._begin_modal("Research Tool", size):
+
+            return
+
+        active = self._is_active(instance)
+        snapshot = self.http_proxy
+
+        imgui.text(spec.title)
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "Inspect HTTP/1.1 and HTTP/2 requests, responses, headers and bodies through an explicit interception proxy.",
+
+        )
+        imgui.begin_child(
+
+            "http-proxy-summary",
+            (0.0, 72.0),
+            imgui.ChildFlags_.borders,
+
+        )
+        values = (
+
+            ("INSTANCE", instance.name),
+            ("PROXY", "Running" if snapshot.running and snapshot.guest_routed else "Stopped"),
+            ("GUEST ENDPOINT", snapshot.guest_endpoint),
+            ("FLOWS", f"{snapshot.total:,}"),
+            (
+
+                "TRANSFERRED",
+                f"{format_bytes(snapshot.bytes_sent)} / {format_bytes(snapshot.bytes_received)}",
+
+            ),
+
+        )
+        width = max(150.0, imgui.get_content_region_avail().x / len(values))
+
+        for index, (label, value) in enumerate(values):
+
+            imgui.begin_group()
+            imgui.text_colored(palette(self.dark)["muted"], label)
+            imgui.text(value)
+            imgui.end_group()
+
+            if index < len(values) - 1:
+
+                imgui.same_line((index + 1) * width)
+
+        imgui.end_child()
+
+        imgui.set_next_item_width(
+
+            max(240.0, imgui.get_content_region_avail().x - 510.0)
+
+        )
+        changed, self.research_filter = imgui.input_text_with_hint(
+
+            "##http-proxy-filter",
+            spec.filter_hint,
+            self.research_filter,
+
+        )
+        imgui.same_line()
+        imgui.set_next_item_width(130.0)
+        protocol_changed, self.http_proxy_protocol = imgui.combo(
+
+            "##http-proxy-protocol",
+            self.http_proxy_protocol,
+            spec.options,
+
+        )
+        imgui.same_line()
+        imgui.set_next_item_width(82.0)
+        _, self.http_proxy_port = imgui.input_text(
+
+            "##http-proxy-port",
+            self.http_proxy_port,
+            imgui.InputTextFlags_.chars_decimal,
+
+        )
+
+        if imgui.is_item_hovered():
+
+            imgui.set_tooltip("Listen port")
+
+        imgui.same_line()
+        imgui.begin_disabled(self.http_proxy_busy or snapshot.running)
+
+        if imgui.button(f"{fa.ICON_FA_PLAY}  Start", (88.0, 0.0)):
+
+            self._operate_http_proxy("start")
+
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(self.http_proxy_busy or not snapshot.running)
+
+        if imgui.button(f"{fa.ICON_FA_STOP}  Stop", (82.0, 0.0)):
+
+            self._operate_http_proxy("stop")
+
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(self.http_proxy_busy or not snapshot.flows)
+
+        if imgui.button(f"{fa.ICON_FA_TRASH}##clear-http-proxy", (34.0, 0.0)):
+
+            self._operate_http_proxy("clear")
+
+        imgui.end_disabled()
+
+        if imgui.is_item_hovered():
+
+            imgui.set_tooltip("Clear captured flows")
+
+        if changed or protocol_changed:
+
+            self._filter_http_proxy(spec)
+
+        table_height = max(210.0, imgui.get_content_region_avail().y - 294.0)
+
+        if imgui.begin_table(
+
+            "http-proxy-flows",
+            len(spec.columns),
+            TABLE_FLAGS,
+            (0.0, table_height),
+
+        ):
+
+            widths = (0.9, 0.65, 1.35, 2.35, 0.65, 1.1, 0.75, 0.75)
+
+            for column, column_width in zip(spec.columns, widths):
+
+                imgui.table_setup_column(
+
+                    column,
+                    imgui.TableColumnFlags_.width_stretch,
+                    column_width,
+
+                )
+
+            imgui.table_headers_row()
+            clipper = imgui.ListClipper()
+            clipper.begin(len(self.http_proxy_filtered))
+
+            while clipper.step():
+
+                for index in range(clipper.display_start, clipper.display_end):
+
+                    flow = self.http_proxy_filtered[index]
+                    imgui.push_id(f"http-flow-{flow.id}")
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+                    selected = self.http_proxy_selected == flow
+                    label = datetime.fromtimestamp(flow.started).astimezone().strftime(
+
+                        "%H:%M:%S.%f"
+
+                    )[:-3]
+                    clicked, _ = imgui.selectable(
+
+                        label,
+                        selected,
+                        imgui.SelectableFlags_.span_all_columns,
+                        ImVec2(0.0, 24.0),
+
+                    )
+
+                    if clicked:
+
+                        self.http_proxy_selected = flow
+
+                    imgui.table_next_column()
+                    imgui.text(flow.method)
+                    imgui.table_next_column()
+                    imgui.text(one_line(flow.host, 70))
+
+                    if imgui.is_item_hovered():
+
+                        imgui.set_tooltip(flow.host)
+
+                    imgui.table_next_column()
+                    imgui.text(one_line(flow.path, 100))
+
+                    if imgui.is_item_hovered():
+
+                        imgui.set_tooltip(flow.path)
+
+                    imgui.table_next_column()
+                    imgui.text(str(flow.status) if flow.status else "Error")
+                    imgui.table_next_column()
+                    imgui.text(one_line(flow.content_type or "-", 50))
+                    imgui.table_next_column()
+                    imgui.text(format_bytes(flow.response_size))
+                    imgui.table_next_column()
+                    imgui.text(f"{flow.duration_ms:.0f} ms")
+                    imgui.pop_id()
+
+            imgui.end_table()
+
+        self._render_http_proxy_details()
+
+        if self.http_proxy_error:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                one_line(self.http_proxy_error, 180),
+
+            )
+
+        elif self.http_proxy_busy:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                "Updating the HTTP proxy...",
+
+            )
+
+        elif not active:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                "Start this instance before routing HarmonyOS traffic through the proxy.",
+
+            )
+
+        elif snapshot.running and snapshot.guest_routed:
+
+            message = self.http_proxy_ca_status or (
+
+                f"HTTP traffic is routed through {snapshot.guest_endpoint}. "
+                "Install the generated CA before inspecting HTTPS."
+
+            )
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                one_line(message, 180),
+
+            )
+
+        else:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                "The proxy is stopped. QUIC traffic must fall back to TCP before HTTP inspection is possible.",
+
+            )
+
+        imgui.begin_disabled(not snapshot.flows)
+
+        if imgui.button("Export CSV", (96.0, 30.0)):
+
+            self.file_dialog = pfd.save_file(
+
+                "Export HTTP flows",
+                str(Path.home() / "Downloads" / "harmony-http-flows.csv"),
+
+            )
+            self.file_dialog_target = ("http-proxy-csv", "export")
+
+        imgui.same_line()
+
+        if imgui.button("Export HAR", (96.0, 30.0)):
+
+            self.file_dialog = pfd.save_file(
+
+                "Export HTTP archive",
+                str(Path.home() / "Downloads" / "harmony-http-flows.har"),
+
+            )
+            self.file_dialog_target = ("http-proxy-har", "export")
+
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(
+
+            self.http_proxy_busy
+            or not snapshot.running
+            or not snapshot.certificate
+
+        )
+
+        if imgui.button(f"{fa.ICON_FA_CERTIFICATE}  Install CA", (112.0, 30.0)):
+
+            self._install_http_proxy_ca()
+
+        imgui.end_disabled()
+
+        if imgui.is_item_hovered():
+
+            imgui.set_tooltip(
+
+                "Copy the CA to HarmonyOS Downloads and open Certificate Manager"
+
+            )
+
+        imgui.same_line()
+        imgui.begin_disabled(not snapshot.certificate)
+
+        if imgui.button(f"{fa.ICON_FA_CERTIFICATE}  Save CA", (102.0, 30.0)):
+
+            self.file_dialog = pfd.save_file(
+
+                "Save proxy CA",
+                str(Path.home() / "Downloads" / "harmony-proxy-ca.pem"),
+
+            )
+            self.file_dialog_target = ("http-proxy-ca", "save")
+
+        imgui.end_disabled()
+        imgui.same_line(self._right_x(78.0))
+
+        if imgui.button("Close", (78.0, 30.0)):
+
+            self._close_modal()
+
+        imgui.end_popup()
+
+    def _render_http_proxy_details(self,) -> None:
+
+        imgui.begin_child(
+
+            "http-proxy-details",
+            (0.0, 174.0),
+            imgui.ChildFlags_.borders,
+
+        )
+        flow = self.http_proxy_selected
+
+        if flow is None:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                "Select a flow to inspect its request and response.",
+
+            )
+            imgui.end_child()
+
+            return
+
+        if imgui.begin_tab_bar("http-proxy-detail-tabs"):
+
+            visible, _ = imgui.begin_tab_item("Summary")
+
+            if visible:
+
+                self.http_proxy_detail_tab = 0
+                imgui.text_wrapped(flow.url)
+                imgui.separator()
+                imgui.text(
+
+                    f"{flow.method}  |  {flow.http_version}  |  "
+                    f"Status {flow.status or '-'} {flow.reason}"
+
+                )
+                imgui.text_colored(
+
+                    palette(self.dark)["muted"],
+                    f"Client {flow.client or '-'}  |  Server {flow.server or '-'}  |  "
+                    f"{flow.duration_ms:.2f} ms",
+
+                )
+                imgui.text_colored(
+
+                    palette(self.dark)["muted"],
+                    f"Request {format_bytes(flow.request_size)}  |  "
+                    f"Response {format_bytes(flow.response_size)}",
+
+                )
+
+                if flow.error:
+
+                    imgui.text_colored(palette(self.dark)["error"], flow.error)
+
+                imgui.end_tab_item()
+
+            visible, _ = imgui.begin_tab_item("Request")
+
+            if visible:
+
+                self.http_proxy_detail_tab = 1
+                content = self._http_message_text(
+
+                    flow.request_headers,
+                    flow.request_body,
+                    flow.request_truncated,
+
+                )
+                imgui.input_text_multiline(
+
+                    "##http-request",
+                    content,
+                    (-1.0, 122.0),
+                    imgui.InputTextFlags_.read_only,
+
+                )
+                imgui.end_tab_item()
+
+            visible, _ = imgui.begin_tab_item("Response")
+
+            if visible:
+
+                self.http_proxy_detail_tab = 2
+                content = self._http_message_text(
+
+                    flow.response_headers,
+                    flow.response_body,
+                    flow.response_truncated,
+
+                )
+                imgui.input_text_multiline(
+
+                    "##http-response",
+                    content,
+                    (-1.0, 122.0),
+                    imgui.InputTextFlags_.read_only,
+
+                )
+                imgui.end_tab_item()
+
+            imgui.end_tab_bar()
+
+        imgui.end_child()
+
+    @staticmethod
+    def _http_message_text(
+
+        headers: tuple[tuple[str, str], ...],
+        body: bytes,
+        truncated: bool,
+
+    ) -> str:
+
+        lines = [f"{key}: {value}" for key, value in headers]
+        lines.append("")
+        text = HttpProxyProvider.body_text(body)
+
+        if len(text) > 128 * 1024:
+
+            text = text[:128 * 1024]
+            truncated = True
+
+        lines.append(text)
+
+        if truncated:
+
+            lines.append("\n[Preview truncated]")
+
+        return "\n".join(lines)
+
+    def _operate_http_proxy(self, action: str,) -> None:
+
+        if self.http_proxy_busy:
+
+            return
+
+        self.http_proxy_busy = True
+        self.http_proxy_error = ""
+
+        def worker() -> None:
+
+            try:
+
+                if action == "start":
+
+                    snapshot = self.backend.start_http_proxy(int(self.http_proxy_port))
+
+                elif action == "stop":
+
+                    snapshot = self.backend.stop_http_proxy()
+
+                else:
+
+                    snapshot = self.backend.clear_http_proxy()
+
+                self.events.put(("http-proxy", (True, action, snapshot)))
+
+            except Exception as error:
+
+                self.events.put(("http-proxy", (False, action, str(error))))
+
+        threading.Thread(
+
+            target=worker,
+            name=f"http-proxy-{action}",
+            daemon=True,
+
+        ).start()
+
+    def _complete_http_proxy(self, success: bool, action: str, payload: Any,) -> None:
+
+        self.http_proxy_busy = False
+
+        if not success:
+
+            self.http_proxy_error = str(payload)
+
+            return
+
+        assert isinstance(payload, HttpProxySnapshot)
+        self.http_proxy = payload
+        self.http_proxy_error = payload.error
+
+        if action in ("start", "stop"):
+
+            self.http_proxy_ca_status = ""
+
+        if action == "clear":
+
+            self.http_proxy_selected = None
+
+        self._filter_http_proxy(RESEARCH_TOOL_BY_KEY["http-proxy"])
+
+    def _install_http_proxy_ca(self,) -> None:
+
+        if self.http_proxy_busy:
+
+            return
+
+        self.http_proxy_busy = True
+        self.http_proxy_error = ""
+
+        def worker() -> None:
+
+            try:
+
+                path = self.backend.open_http_proxy_certificate_installer()
+                self.events.put(("http-proxy-ca", (True, path)))
+
+            except Exception as error:
+
+                self.events.put(("http-proxy-ca", (False, str(error))))
+
+        threading.Thread(
+
+            target=worker,
+            name="http-proxy-ca",
+            daemon=True,
+
+        ).start()
+
+    def _complete_http_proxy_ca(self, success: bool, payload: str,) -> None:
+
+        self.http_proxy_busy = False
+
+        if not success:
+
+            self.http_proxy_error = payload
+
+            return
+
+        self.http_proxy_ca_status = (
+
+            "CA copied to Downloads/HarmonyProxyCA.pem. Confirm installation in "
+            "Certificate Manager, then close and reopen the application being inspected."
+
+        )
+        self._toast("Proxy CA copied to HarmonyOS Downloads", "success")
+
+    def _poll_http_proxy(self,) -> None:
+
+        if (
+
+            not self.http_proxy.running
+            or self.http_proxy_busy
+            or self.http_proxy_refreshing
+
+        ):
+
+            return
+
+        if self.modal_name != "Research Tool" or not isinstance(self.modal_payload, tuple):
+
+            return
+
+        spec = self.modal_payload[0]
+
+        if not isinstance(spec, ResearchToolSpec) or spec.key != "http-proxy":
+
+            return
+
+        now = time.monotonic()
+
+        if now - self.http_proxy_last_refresh < 0.6:
+
+            return
+
+        self.http_proxy_last_refresh = now
+        self.http_proxy_refreshing = True
+
+        def worker() -> None:
+
+            try:
+
+                snapshot = self.backend.http_proxy_snapshot()
+                self.events.put(("http-proxy-refresh", (True, snapshot)))
+
+            except Exception as error:
+
+                self.events.put(("http-proxy-refresh", (False, str(error))))
+
+        threading.Thread(
+
+            target=worker,
+            name="http-proxy-refresh",
+            daemon=True,
+
+        ).start()
+
+    def _complete_http_proxy_refresh(self, success: bool, payload: Any,) -> None:
+
+        self.http_proxy_refreshing = False
+
+        if not success:
+
+            self.http_proxy_error = str(payload)
+
+            return
+
+        assert isinstance(payload, HttpProxySnapshot)
+        selected_id = (
+
+            self.http_proxy_selected.id
+            if self.http_proxy_selected is not None
+            else ""
+
+        )
+        self.http_proxy = payload
+        self.http_proxy_error = payload.error
+        self.http_proxy_selected = next(
+
+            (flow for flow in payload.flows if flow.id == selected_id),
+            None,
+
+        )
+        self._filter_http_proxy(RESEARCH_TOOL_BY_KEY["http-proxy"])
+
+    def _filter_http_proxy(self, spec: ResearchToolSpec,) -> None:
+
+        protocol = spec.options[self.http_proxy_protocol]
+        self.http_proxy_filtered = tuple(
+
+            flow
+            for flow in self.http_proxy.flows
+            if flow.matches(self.research_filter, protocol)
+
+        )
+
+        if self.http_proxy_selected not in self.http_proxy_filtered:
+
+            self.http_proxy_selected = None
+
+    def _export_http_proxy_csv(self, destination: Path,) -> None:
+
+        try:
+
+            result = self.backend.export_http_proxy_csv(
+
+                destination,
+                self.http_proxy_filtered,
+
+            )
+            self._toast(f"HTTP flow index exported to {result}", "success")
+
+        except (OSError, RuntimeError, ValueError) as error:
+
+            self._toast(f"Unable to export HTTP flow index: {error}", "error")
+
+    def _export_http_proxy_har(self, destination: Path,) -> None:
+
+        try:
+
+            result = self.backend.export_http_proxy_har(
+
+                destination,
+                self.http_proxy_filtered,
+
+            )
+            self._toast(f"HTTP archive exported to {result}", "success")
+
+        except (OSError, RuntimeError, ValueError) as error:
+
+            self._toast(f"Unable to export HTTP archive: {error}", "error")
+
+    def _save_http_proxy_certificate(self, destination: Path,) -> None:
+
+        try:
+
+            result = self.backend.save_http_proxy_certificate(destination)
+            self._toast(f"Proxy CA saved to {result}", "success")
+
+        except (OSError, RuntimeError, ValueError) as error:
+
+            self._toast(f"Unable to save proxy CA: {error}", "error")
 
     def _render_harmony_logs_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 

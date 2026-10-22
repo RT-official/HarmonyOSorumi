@@ -105,6 +105,22 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
     ),
     ResearchToolSpec(
 
+        "http-proxy",
+        "HTTP Proxy",
+        "Runtime",
+        "Capture and inspect HTTP and HTTPS requests from the emulated system.",
+        "Request",
+        "Filter method, host, path, status or content type",
+        "Protocol",
+        ("All traffic", "HTTP", "HTTPS"),
+        "Start Proxy",
+        ("TIME", "METHOD", "HOST", "PATH", "STATUS", "TYPE", "SIZE", "DURATION"),
+        "No HTTP traffic",
+        "Start the proxy and route guest traffic through its displayed endpoint.",
+
+    ),
+    ResearchToolSpec(
+
         "snapshots",
         "Snapshots",
         "Runtime",
