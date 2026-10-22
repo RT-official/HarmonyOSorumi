@@ -19,6 +19,7 @@ from gui.application_manager import ApplicationDetails, ApplicationEntry, Applic
 from gui.crash_analyzer import CrashAnalyzerProvider, CrashArtifact, CrashReport, CrashSnapshot
 from gui.filesystem_explorer import FileSystemEntry, FileSystemProvider, FileSystemSnapshot
 from gui.harmony_logs import HarmonyLogEvent, HarmonyLogProvider, HarmonyLogSnapshot
+from gui.http_proxy import HttpFlow, HttpProxyProvider, HttpProxySnapshot
 from gui.input_recording import InputEvent, InputRecordingProvider, RecordingSnapshot
 from gui.kernel_events import KernelEvent, KernelEventProvider, KernelEventSnapshot
 from gui.memory_inspector import GuestProcess, MemoryInspectorProvider, MemoryMapSnapshot, MemoryRegion
@@ -74,6 +75,7 @@ class EmulatorBackend:
         self._crash_analyzer: CrashAnalyzerProvider | None = None
         self._filesystem: FileSystemProvider | None = None
         self._harmony_logs: HarmonyLogProvider | None = None
+        self._http_proxy = HttpProxyProvider(self.root)
         self._input_recording: InputRecordingProvider | None = None
         self._kernel_events: KernelEventProvider | None = None
         self._memory_inspector: MemoryInspectorProvider | None = None
@@ -293,6 +295,7 @@ class EmulatorBackend:
         self._crash_analyzer = None
         self._filesystem = None
         self.stop_harmony_logs()
+        self.stop_http_proxy()
         self._memory_inspector = None
         self._process_explorer = None
         self._qemu_devices = None
@@ -465,6 +468,50 @@ class EmulatorBackend:
     def export_harmony_logs(destination: Path, events: list[HarmonyLogEvent],) -> Path:
 
         return HarmonyLogProvider.export_csv(destination, events)
+
+    def http_proxy_snapshot(self,) -> HttpProxySnapshot:
+
+        return self._http_proxy.snapshot()
+
+    def start_http_proxy(self, port: int,) -> HttpProxySnapshot:
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before enabling the HTTP proxy")
+
+        if not self.hdc_binary.is_file():
+
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        return self._http_proxy.start(port, self.hdc_binary, snapshot.hdc_port)
+
+    def stop_http_proxy(self,) -> HttpProxySnapshot:
+
+        return self._http_proxy.stop()
+
+    def clear_http_proxy(self,) -> HttpProxySnapshot:
+
+        return self._http_proxy.clear()
+
+    @staticmethod
+    def export_http_proxy_csv(destination: Path, flows: tuple[HttpFlow, ...],) -> Path:
+
+        return HttpProxyProvider.export_csv(destination, flows)
+
+    @staticmethod
+    def export_http_proxy_har(destination: Path, flows: tuple[HttpFlow, ...],) -> Path:
+
+        return HttpProxyProvider.export_har(destination, flows)
+
+    def save_http_proxy_certificate(self, destination: Path,) -> Path:
+
+        return self._http_proxy.save_certificate(destination)
+
+    def open_http_proxy_certificate_installer(self,) -> str:
+
+        return self._http_proxy.open_guest_certificate_installer()
 
     def application_manager(self,) -> ApplicationManagerProvider:
         """Relaciona o gerenciador de bundles à porta HDC da instância ativa."""
@@ -910,6 +957,15 @@ class EmulatorBackend:
         self._syscall_trace.export_csv(destination, events)
 
     def shutdown(self,) -> None:
+
+        # A interface ainda deve fechar caso o guest desapareça antes da restauração da rede.
+        try:
+
+            self.stop_http_proxy()
+
+        except Exception:
+
+            pass
 
         self.stop_harmony_logs()
         self.stop_input_recording()
