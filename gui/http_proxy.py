@@ -288,8 +288,11 @@ class HttpProxyProvider:
             )
             self._wait_until_ready()
             self._guest = GuestProxyRouter(self.root, hdc_binary, hdc_port)
-            if not self._guest.active:
-                self._guest.apply("10.0.2.2", port)
+
+            if self._guest.active:
+                self._guest.restore()
+
+            self._guest.apply("10.0.2.2", port)
             self._guest_routed = True
         except Exception:
             self.stop()
@@ -325,8 +328,14 @@ class HttpProxyProvider:
 
     def stop(self) -> HttpProxySnapshot:
         guest = self._guest
-        if guest is not None and self._guest_routed:
-            guest.restore()
+        restore_error: Exception | None = None
+
+        if guest is not None and (self._guest_routed or guest.active):
+            try:
+                guest.restore()
+            except Exception as error:
+                restore_error = error
+
         self._guest_routed = False
         self._guest = None
         process = self.process
@@ -341,7 +350,13 @@ class HttpProxyProvider:
         if self._log is not None:
             self._log.close()
             self._log = None
-        return self.snapshot()
+
+        snapshot = self.snapshot()
+
+        if restore_error is not None:
+            raise RuntimeError(f"Unable to restore the HarmonyOS proxy settings: {restore_error}") from restore_error
+
+        return snapshot
 
     @property
     def running(self) -> bool:
