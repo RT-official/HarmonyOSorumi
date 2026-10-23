@@ -29,6 +29,7 @@ from gui.process_explorer import ProcessDetails, ProcessEntry, ProcessExplorerPr
 from gui.provisioning import ProvisioningProfile, ProvisioningProvider, ProvisioningResult, ProvisioningStore
 from gui.qemu_devices import QemuDeviceProvider, QemuDeviceSnapshot
 from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspace, ResearchWorkspaceSnapshot
+from gui.snapshots import SnapshotEntry, SnapshotProvider
 from gui.store import DownloadRecord, GuiStore, InstanceRecord
 from gui.syscall_trace import SyscallEvent, TraceSnapshot, TracefsProvider
 from gui.system_properties import SystemPropertyProvider, SystemPropertySnapshot
@@ -791,6 +792,45 @@ class EmulatorBackend:
     def export_input_recording(destination: Path, events: list[InputEvent],) -> Path:
 
         return InputRecordingProvider.export_json(destination, events)
+
+    def snapshots(self, instance_id: str,) -> tuple[SnapshotEntry, ...]:
+
+        return self.snapshot_provider(instance_id).snapshots()
+
+    def create_snapshot(self, instance_id: str, name: str, description: str,) -> SnapshotEntry:
+
+        return self.snapshot_provider(instance_id).create(name, description)
+
+    def restore_snapshot(self, instance_id: str, snapshot: SnapshotEntry,) -> None:
+
+        self.snapshot_provider(instance_id).restore(snapshot)
+
+    def delete_snapshot(self, instance_id: str, snapshot: SnapshotEntry,) -> None:
+
+        self.snapshot_provider(instance_id).delete(snapshot)
+
+    def snapshot_provider(self, instance_id: str,) -> SnapshotProvider:
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+
+            raise RuntimeError("Start the HarmonyOS instance before managing snapshots")
+
+        if not self.hdc_binary.is_file():
+
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        return SnapshotProvider(
+
+            self.root,
+            instance_id,
+            snapshot.qmp_port,
+            self.hdc_binary,
+            snapshot.hdc_port,
+            Path(snapshot.config),
+
+        )
 
     def provisioning_profiles(self,) -> list[ProvisioningProfile]:
 
