@@ -29,6 +29,7 @@ from gui.process_explorer import ProcessDetails, ProcessEntry, ProcessExplorerPr
 from gui.provisioning import ProvisioningProfile, ProvisioningProvider, ProvisioningResult, ProvisioningStore
 from gui.qemu_devices import QemuDeviceProvider, QemuDeviceSnapshot
 from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspace, ResearchWorkspaceSnapshot
+from gui.screen_recording import ScreenRecordingProvider, ScreenRecordingSnapshot
 from gui.snapshots import SnapshotEntry, SnapshotProvider
 from gui.store import DownloadRecord, GuiStore, InstanceRecord
 from gui.syscall_trace import SyscallEvent, TraceSnapshot, TracefsProvider
@@ -88,6 +89,7 @@ class EmulatorBackend:
         self._provisioning_store = ProvisioningStore(self.root)
         self._qemu_devices: QemuDeviceProvider | None = None
         self._research_workspace = ResearchWorkspace(self.root)
+        self._screen_recording = ScreenRecordingProvider(self.root)
         self._syscall_trace: TracefsProvider | None = None
         self._system_properties: SystemPropertyProvider | None = None
 
@@ -309,6 +311,12 @@ class EmulatorBackend:
         self._qemu_devices = None
         self._system_properties = None
         self.stop_input_recording()
+
+        try:
+            self.stop_screen_recording()
+        except RuntimeError:
+            pass
+
         self.stop_kernel_events()
         self.stop_syscall_trace()
 
@@ -793,6 +801,30 @@ class EmulatorBackend:
 
         return InputRecordingProvider.export_json(destination, events)
 
+    def start_screen_recording(self, on_change: Callable[[], None], fps: int = 30,) -> Path:
+        """Inicia a captura da janela pertencente ao QEMU ativo."""
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running or snapshot.pid is None:
+            raise RuntimeError("Start the HarmonyOS instance before recording its display")
+
+        self._screen_recording.on_change = on_change
+
+        return self._screen_recording.start(snapshot.pid, fps)
+
+    def screen_recording_snapshot(self,) -> ScreenRecordingSnapshot:
+
+        return self._screen_recording.snapshot()
+
+    def stop_screen_recording(self,) -> Path | None:
+
+        return self._screen_recording.stop()
+
+    def export_screen_recording(self, destination: Path,) -> Path:
+
+        return self._screen_recording.export(destination)
+
     def snapshots(self, instance_id: str,) -> tuple[SnapshotEntry, ...]:
 
         return self.snapshot_provider(instance_id).snapshots()
@@ -1112,6 +1144,12 @@ class EmulatorBackend:
         self.stop_network_capture()
         self.stop_harmony_logs()
         self.stop_input_recording()
+
+        try:
+            self.stop_screen_recording()
+        except RuntimeError:
+            pass
+
         self.stop_kernel_events()
         self.stop_syscall_trace()
 
