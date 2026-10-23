@@ -31,6 +31,7 @@ from gui.provisioning import ProvisioningProfile, ProvisioningResult, TELEPORT_R
 from gui.qemu_devices import QemuDevice, QemuDeviceSnapshot
 from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspaceSnapshot
 from gui.research_tools import RESEARCH_TOOL_BY_KEY, RESEARCH_TOOLS, ResearchToolSpec
+from gui.snapshots import SnapshotEntry
 from gui.store import DownloadRecord, GuiStore, InstanceRecord, instance_identifier
 from gui.system_properties import SystemProperty, SystemPropertySnapshot
 from harmony.config import load_device_images, write_device_config
@@ -274,6 +275,15 @@ class HarmonyEmulatorApp:
         self.input_event_selected: InputEvent | None = None
         self.input_operation_busy = False
         self.input_error = ""
+        self.snapshots: tuple[SnapshotEntry, ...] = ()
+        self.snapshots_filtered: tuple[SnapshotEntry, ...] = ()
+        self.snapshot_selected: SnapshotEntry | None = None
+        self.snapshot_name = ""
+        self.snapshot_description = ""
+        self.snapshot_busy = False
+        self.snapshot_operation = ""
+        self.snapshot_error = ""
+        self.snapshot_confirmation = ""
         self.provisioning_profiles: list[ProvisioningProfile] = []
         self.provisioning_selected = -1
         self.provisioning_form: dict[str, Any] = {}
@@ -2210,6 +2220,10 @@ class HarmonyEmulatorApp:
 
                 self._complete_input_operation(*payload)
 
+            elif event == "snapshots":
+
+                self._complete_snapshot_operation(*payload)
+
             elif event == "provision-progress":
 
                 self.provisioning_progress = str(payload)
@@ -3459,6 +3473,18 @@ class HarmonyEmulatorApp:
             self.input_event_selected = None
             self.input_error = ""
 
+        elif key == "snapshots":
+
+            self.snapshots = ()
+            self.snapshots_filtered = ()
+            self.snapshot_selected = None
+            self.snapshot_error = ""
+            self.snapshot_confirmation = ""
+
+            if self._is_active(instance):
+
+                self._run_snapshot_operation("refresh", instance)
+
         elif key == "provisioning":
 
             self._load_provisioning_profiles()
@@ -3555,6 +3581,12 @@ class HarmonyEmulatorApp:
         if spec.key == "recording":
 
             self._render_input_recording_modal(spec, instance)
+
+            return
+
+        if spec.key == "snapshots":
+
+            self._render_snapshots_modal(spec, instance)
 
             return
 
@@ -8518,6 +8550,359 @@ class HarmonyEmulatorApp:
                 return item.value
 
         return "Unknown"
+
+    def _render_snapshots_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
+
+        if not self._begin_modal("Research Tool", (1060.0, 700.0)):
+
+            return
+
+        active = self._is_active(instance)
+        selected = self.snapshot_selected
+
+        imgui.text(spec.title)
+        imgui.text_colored(
+
+            palette(self.dark)["muted"],
+            "Restore qcow2 disk state and reopen the foreground HarmonyOS application.",
+
+        )
+        imgui.begin_child(
+
+            "snapshot-summary",
+            (0.0, 70.0),
+            imgui.ChildFlags_.borders,
+
+        )
+        values = (
+
+            ("INSTANCE", instance.name),
+            ("SNAPSHOTS", str(len(self.snapshots))),
+            ("SELECTED", selected.name if selected is not None else "None"),
+            ("RUNTIME", "Running" if active else "Stopped"),
+
+        )
+        width = max(170.0, imgui.get_content_region_avail().x / 4.0)
+
+        for index, (label, value) in enumerate(values):
+
+            imgui.begin_group()
+            imgui.text_colored(palette(self.dark)["muted"], label)
+            imgui.text(value)
+            imgui.end_group()
+
+            if index < 3:
+
+                imgui.same_line((index + 1) * width)
+
+        imgui.end_child()
+        imgui.begin_disabled(self.snapshot_busy or not active)
+        imgui.set_next_item_width(250.0)
+        _, self.snapshot_name = imgui.input_text_with_hint(
+
+            "##snapshot-name",
+            "Snapshot name",
+            self.snapshot_name,
+
+        )
+        imgui.same_line()
+        imgui.set_next_item_width(-260.0)
+        _, self.snapshot_description = imgui.input_text_with_hint(
+
+            "##snapshot-description",
+            "Description",
+            self.snapshot_description,
+
+        )
+        imgui.same_line()
+
+        if self._primary_button(f"{fa.ICON_FA_PLUS}  Create", (92.0, 0.0)):
+
+            self._run_snapshot_operation("create", instance)
+
+        imgui.same_line()
+
+        if imgui.button(f"{fa.ICON_FA_SYNC}  Refresh", (94.0, 0.0)):
+
+            self._run_snapshot_operation("refresh", instance)
+
+        imgui.end_disabled()
+        changed, self.research_filter = imgui.input_text_with_hint(
+
+            "##snapshot-filter",
+            spec.filter_hint,
+            self.research_filter,
+
+        )
+        imgui.same_line()
+        imgui.set_next_item_width(160.0)
+        option_changed, self.research_option = imgui.combo(
+
+            "##snapshot-state",
+            self.research_option,
+            spec.options,
+
+        )
+
+        if changed or option_changed:
+
+            self._filter_snapshots(spec)
+
+        if not active:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                "Start this instance before managing snapshots.",
+
+            )
+
+        elif self.snapshot_error:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                one_line(self.snapshot_error, 170),
+
+            )
+
+        elif self.snapshot_busy:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                self.snapshot_operation,
+
+            )
+
+        else:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                f"Showing {len(self.snapshots_filtered)} of {len(self.snapshots)} snapshots",
+
+            )
+
+        if imgui.begin_table("snapshots", 5, TABLE_FLAGS, (0.0, -58.0)):
+
+            imgui.table_setup_scroll_freeze(0, 1)
+            imgui.table_setup_column("NAME", imgui.TableColumnFlags_.width_stretch, 220.0)
+            imgui.table_setup_column("CREATED", imgui.TableColumnFlags_.width_fixed, 190.0)
+            imgui.table_setup_column("SIZE", imgui.TableColumnFlags_.width_fixed, 100.0)
+            imgui.table_setup_column("STATE", imgui.TableColumnFlags_.width_fixed, 90.0)
+            imgui.table_setup_column("DESCRIPTION", imgui.TableColumnFlags_.width_stretch, 300.0)
+            imgui.table_headers_row()
+
+            for index, snapshot in enumerate(self.snapshots_filtered):
+
+                imgui.table_next_row()
+                imgui.table_next_column()
+                is_selected = selected is not None and snapshot.tag == selected.tag
+                clicked, _ = imgui.selectable(
+
+                    f"{snapshot.name}##snapshot-{index}",
+                    is_selected,
+                    imgui.SelectableFlags_.span_all_columns,
+                    ImVec2(0.0, 24.0),
+
+                )
+
+                if clicked:
+
+                    self.snapshot_selected = snapshot
+                    self.snapshot_confirmation = ""
+
+                imgui.table_next_column()
+                imgui.text(snapshot.created_at)
+                imgui.table_next_column()
+                imgui.text(snapshot.size)
+                imgui.table_next_column()
+                imgui.text(snapshot.state)
+                imgui.table_next_column()
+                imgui.text(snapshot.description or "-")
+
+                if imgui.is_item_hovered() and snapshot.description:
+
+                    imgui.set_tooltip(snapshot.description)
+
+            imgui.end_table()
+
+        selected = self.snapshot_selected
+        imgui.begin_disabled(self.snapshot_busy or not active or selected is None)
+        restore_key = f"restore:{selected.tag}" if selected is not None else ""
+        restore_label = (
+
+            "Confirm Restore"
+            if self.snapshot_confirmation == restore_key
+            else f"{fa.ICON_FA_UNDO}  Restore"
+
+        )
+
+        if self._primary_button(restore_label, (126.0, 30.0)) and selected is not None:
+
+            if self.snapshot_confirmation == restore_key:
+
+                self.snapshot_confirmation = ""
+                self._run_snapshot_operation("restore", instance, selected)
+
+            else:
+
+                self.snapshot_confirmation = restore_key
+
+        imgui.same_line()
+        delete_key = f"delete:{selected.tag}" if selected is not None else ""
+        delete_label = (
+
+            "Confirm Delete"
+            if self.snapshot_confirmation == delete_key
+            else f"{fa.ICON_FA_TRASH}  Delete"
+
+        )
+
+        if imgui.button(delete_label, (118.0, 30.0)) and selected is not None:
+
+            if self.snapshot_confirmation == delete_key:
+
+                self.snapshot_confirmation = ""
+                self._run_snapshot_operation("delete", instance, selected)
+
+            else:
+
+                self.snapshot_confirmation = delete_key
+
+        imgui.end_disabled()
+        imgui.same_line(self._right_x(78.0))
+
+        if imgui.button("Close", (78.0, 30.0)):
+
+            self._close_modal()
+
+        imgui.end_popup()
+
+    def _filter_snapshots(self, spec: ResearchToolSpec,) -> None:
+
+        state = spec.options[self.research_option]
+        self.snapshots_filtered = tuple(
+
+            snapshot
+            for snapshot in self.snapshots
+            if snapshot.matches(self.research_filter, state)
+
+        )
+
+        if self.snapshot_selected not in self.snapshots_filtered:
+
+            self.snapshot_selected = None
+            self.snapshot_confirmation = ""
+
+    def _run_snapshot_operation(
+
+        self,
+        action: str,
+        instance: InstanceRecord,
+        snapshot: SnapshotEntry | None = None,
+
+    ) -> None:
+
+        if self.snapshot_busy:
+
+            return
+
+        if action == "create" and not self.snapshot_name.strip():
+
+            self.snapshot_error = "Snapshot name is required"
+
+            return
+
+        self.snapshot_busy = True
+        self.snapshot_error = ""
+        labels = {
+
+            "refresh": "Loading snapshots...",
+            "create": "Creating snapshot...",
+            "restore": "Restoring snapshot...",
+            "delete": "Deleting snapshot...",
+
+        }
+        self.snapshot_operation = labels[action]
+        name = self.snapshot_name
+        description = self.snapshot_description
+
+        def worker() -> None:
+
+            try:
+
+                if action == "create":
+
+                    self.backend.create_snapshot(instance.id, name, description)
+
+                elif action == "restore" and snapshot is not None:
+
+                    self.backend.restore_snapshot(instance.id, snapshot)
+
+                elif action == "delete" and snapshot is not None:
+
+                    self.backend.delete_snapshot(instance.id, snapshot)
+
+                snapshots = self.backend.snapshots(instance.id)
+                self.events.put(("snapshots", (True, action, snapshots)))
+
+            except Exception as error:
+
+                self.events.put(("snapshots", (False, action, str(error))))
+
+        threading.Thread(
+
+            target=worker,
+            name=f"snapshot-{action}",
+            daemon=True,
+
+        ).start()
+
+    def _complete_snapshot_operation(self, success: bool, action: str, payload: Any,) -> None:
+
+        self.snapshot_busy = False
+        self.snapshot_operation = ""
+
+        if not success:
+
+            self.snapshot_error = str(payload)
+            self._toast(f"Snapshot operation failed: {payload}", "error")
+
+            return
+
+        selected_tag = self.snapshot_selected.tag if self.snapshot_selected is not None else ""
+        self.snapshots = tuple(payload)
+        self._filter_snapshots(RESEARCH_TOOL_BY_KEY["snapshots"])
+        self.snapshot_selected = next(
+
+            (
+
+                item
+                for item in self.snapshots_filtered
+                if item.tag == selected_tag
+
+            ),
+            self.snapshots_filtered[0] if self.snapshots_filtered else None,
+
+        )
+        self.snapshot_confirmation = ""
+        self._request_status(force=True)
+
+        if action == "create":
+
+            self.snapshot_name = ""
+            self.snapshot_description = ""
+            self._toast("Snapshot created", "success")
+
+        elif action == "restore":
+
+            self._toast("Snapshot restored", "success")
+
+        elif action == "delete":
+
+            self._toast("Snapshot deleted", "success")
 
     def _render_input_recording_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 

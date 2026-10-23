@@ -132,7 +132,7 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "Create Snapshot",
         ("NAME", "CREATED", "SIZE", "STATE", "DESCRIPTION"),
         "No snapshots",
-        "Snapshot management is not connected in this preview.",
+        "Create a checkpoint to preserve disk state and the foreground application.",
 
     ),
     ResearchToolSpec(
