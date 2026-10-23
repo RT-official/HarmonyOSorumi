@@ -236,7 +236,7 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "recording",
         "Screen Recording and Input",
         "Workflow",
-        "Capture display snapshots and prepare repeatable input sequences.",
+        "Record the display and prepare repeatable input sequences.",
         "Event",
         "Filter recorded input",
         "Mode",
@@ -244,7 +244,7 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
         "Start Recording",
         ("ORDER", "TYPE", "ACTION", "COORDINATES", "DURATION", "STATE"),
         "No recording session",
-        "No input operations were returned by the active recording session.",
+        "Start the instance to record its display or capture input events.",
 
     ),
     ResearchToolSpec(

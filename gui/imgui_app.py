@@ -31,6 +31,7 @@ from gui.provisioning import ProvisioningProfile, ProvisioningResult, TELEPORT_R
 from gui.qemu_devices import QemuDevice, QemuDeviceSnapshot
 from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspaceSnapshot
 from gui.research_tools import RESEARCH_TOOL_BY_KEY, RESEARCH_TOOLS, ResearchToolSpec
+from gui.screen_recording import ScreenRecordingSnapshot
 from gui.snapshots import SnapshotEntry
 from gui.store import DownloadRecord, GuiStore, InstanceRecord, instance_identifier
 from gui.system_properties import SystemProperty, SystemPropertySnapshot
@@ -275,6 +276,11 @@ class HarmonyEmulatorApp:
         self.input_event_selected: InputEvent | None = None
         self.input_operation_busy = False
         self.input_error = ""
+        self.screen_recording: ScreenRecordingSnapshot = self.backend.screen_recording_snapshot()
+        self.screen_recording_dirty = False
+        self.screen_recording_refreshed_at = 0.0
+        self.screen_recording_busy = False
+        self.screen_recording_error = ""
         self.snapshots: tuple[SnapshotEntry, ...] = ()
         self.snapshots_filtered: tuple[SnapshotEntry, ...] = ()
         self.snapshot_selected: SnapshotEntry | None = None
@@ -411,6 +417,7 @@ class HarmonyEmulatorApp:
         self._poll_http_proxy()
         self._refresh_kernel_events()
         self._refresh_input_recording()
+        self._refresh_screen_recording()
         self._refresh_syscall_trace()
         self._poll_file_dialog()
         self._request_status()
@@ -2220,6 +2227,10 @@ class HarmonyEmulatorApp:
 
                 self._complete_input_operation(*payload)
 
+            elif event == "screen-recording":
+
+                self._complete_screen_recording(*payload)
+
             elif event == "snapshots":
 
                 self._complete_snapshot_operation(*payload)
@@ -2485,11 +2496,16 @@ class HarmonyEmulatorApp:
                 and bool(payload)
                 and isinstance(payload[0], ResearchToolSpec)
                 and payload[0].key == "recording"
-                and self.input_recording.state in {"Starting", "Running", "Stopping"}
 
             ):
 
-                self._stop_input_recording()
+                if self.input_recording.state in {"Starting", "Running", "Stopping"}:
+
+                    self._stop_input_recording()
+
+                if self.screen_recording.state in {"Starting", "Recording", "Stopping"}:
+
+                    self._stop_screen_recording()
 
             self.modal_name = None
             self.modal_payload = None
@@ -2982,6 +2998,10 @@ class HarmonyEmulatorApp:
 
             self._capture_screen(Path(value))
 
+        elif isinstance(target, tuple) and target[0] == "screen-recording":
+
+            self._export_screen_recording(Path(value))
+
         elif isinstance(target, tuple) and target[0] == "provision-wallpaper":
 
             self.provisioning_form[target[1]] = str(value)
@@ -3472,6 +3492,8 @@ class HarmonyEmulatorApp:
             self.input_events_filtered = self.input_recording.events
             self.input_event_selected = None
             self.input_error = ""
+            self.screen_recording = self.backend.screen_recording_snapshot()
+            self.screen_recording_error = ""
 
         elif key == "snapshots":
 
@@ -8912,36 +8934,34 @@ class HarmonyEmulatorApp:
 
         active = self._is_active(instance)
         snapshot = self.input_recording
-        recording = snapshot.state in {"Starting", "Running", "Stopping"}
-        session = f"{len(snapshot.events):,} events"
-
-        if recording:
-
-            session = f"{session}  |  {snapshot.elapsed:.1f} s"
+        input_active = snapshot.state in {"Starting", "Running", "Stopping"}
+        video = self.screen_recording
+        video_active = video.state in {"Starting", "Recording", "Stopping"}
 
         imgui.text(spec.title)
         imgui.text_colored(
 
             palette(self.dark)["muted"],
-            "Capture guest input with uitest, replay supported actions and save display snapshots.",
+            "Record the QEMU display, capture guest input and replay supported actions.",
 
         )
+        summary_columns = 2 if imgui.get_content_region_avail().x < 820.0 else 5
         imgui.begin_child(
 
             "input-recording-summary",
-            (0.0, 72.0),
+            (0.0, 126.0 if summary_columns == 2 else 72.0),
             imgui.ChildFlags_.borders,
 
         )
         values = (
 
             ("INSTANCE", instance.name),
-            ("PROVIDER", "uitest uiRecord / uiInput"),
-            ("STATE", snapshot.state),
-            ("SESSION", session),
+            ("VIDEO", video.state),
+            ("DURATION", f"{video.elapsed:.1f} s  |  {video.fps} FPS"),
+            ("VIDEO SIZE", format_bytes(video.size)),
+            ("INPUT", f"{snapshot.state}  |  {len(snapshot.events):,} events"),
 
         )
-        summary_columns = 2 if imgui.get_content_region_avail().x < 820.0 else 4
 
         if imgui.begin_table("input-recording-summary-values", summary_columns):
 
@@ -8954,7 +8974,7 @@ class HarmonyEmulatorApp:
                 imgui.table_set_column_index(index % summary_columns)
                 imgui.text_colored(palette(self.dark)["muted"], label)
 
-                if label == "STATE":
+                if label in {"VIDEO", "INPUT"}:
 
                     self._status_text(value)
 
@@ -8965,6 +8985,65 @@ class HarmonyEmulatorApp:
             imgui.end_table()
 
         imgui.end_child()
+        imgui.begin_disabled(not active or self.screen_recording_busy)
+
+        if not video_active:
+
+            if self._primary_button(f"{fa.ICON_FA_VIDEO}  Start Video", (126.0, 0.0)):
+
+                self._start_screen_recording()
+
+        elif imgui.button(f"{fa.ICON_FA_STOP}  Stop Video", (116.0, 0.0)):
+
+            self._stop_screen_recording()
+
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(video_active or video.path is None or self.screen_recording_busy)
+
+        if imgui.button(f"{fa.ICON_FA_DOWNLOAD}  Export MP4", (116.0, 0.0)):
+
+            destination = (
+
+                Path.home()
+                / "Downloads"
+                / f"harmony-screen-{datetime.now():%Y%m%d-%H%M%S}.mp4"
+
+            )
+            self.file_dialog = pfd.save_file(
+
+                "Export HarmonyOS screen recording",
+                str(destination),
+
+            )
+            self.file_dialog_target = ("screen-recording", "export")
+
+        imgui.end_disabled()
+        imgui.same_line()
+
+        if video.error or self.screen_recording_error:
+
+            imgui.text_colored(
+
+                palette(self.dark)["error"],
+                video.error or self.screen_recording_error,
+
+            )
+
+        elif video.path is not None:
+
+            imgui.text_colored(palette(self.dark)["muted"], str(video.path))
+
+        else:
+
+            imgui.text_colored(
+
+                palette(self.dark)["muted"],
+                "Video is encoded as H.264 MP4 from the QEMU window.",
+
+            )
+
+        imgui.separator()
         imgui.begin_group()
         imgui.text_colored(palette(self.dark)["muted"], spec.filter_label.upper())
         imgui.set_next_item_width(300.0)
@@ -8995,24 +9074,24 @@ class HarmonyEmulatorApp:
 
         imgui.same_line()
 
-        if not recording:
+        if not input_active:
 
             if self._primary_button(
 
-                f"{fa.ICON_FA_CIRCLE}  Start Recording",
-                (142.0, 0.0),
+                f"{fa.ICON_FA_CIRCLE}  Start Input",
+                (118.0, 0.0),
                 disabled=not active or self.input_operation_busy,
 
             ):
 
                 self._start_input_recording()
 
-        elif imgui.button(f"{fa.ICON_FA_STOP}  Stop", (84.0, 0.0)):
+        elif imgui.button(f"{fa.ICON_FA_STOP}  Stop Input", (104.0, 0.0)):
 
             self._stop_input_recording()
 
         imgui.same_line()
-        imgui.begin_disabled(not active or recording or self.input_operation_busy)
+        imgui.begin_disabled(not active or input_active or self.input_operation_busy)
 
         if imgui.button(f"{fa.ICON_FA_CAMERA}  Capture", (94.0, 0.0)):
 
@@ -9035,7 +9114,7 @@ class HarmonyEmulatorApp:
 
         imgui.end_disabled()
 
-        if not active and not recording:
+        if not active and not input_active:
 
             imgui.text_colored(
 
@@ -9053,7 +9132,7 @@ class HarmonyEmulatorApp:
 
             )
 
-        elif recording:
+        elif input_active:
 
             imgui.text_colored(
 
@@ -9126,7 +9205,7 @@ class HarmonyEmulatorApp:
             imgui.end_table()
 
         selected = self.input_event_selected
-        imgui.begin_disabled(self.input_operation_busy or not self.input_events_filtered or recording)
+        imgui.begin_disabled(self.input_operation_busy or not self.input_events_filtered or input_active)
 
         if imgui.button(f"{fa.ICON_FA_RETWEET}  Replay Filtered", (126.0, 30.0)):
 
@@ -9142,7 +9221,7 @@ class HarmonyEmulatorApp:
         imgui.end_disabled()
         imgui.end_disabled()
         imgui.same_line()
-        imgui.begin_disabled(recording or self.input_operation_busy)
+        imgui.begin_disabled(input_active or self.input_operation_busy)
 
         if imgui.button("Clear", (64.0, 30.0)):
 
@@ -9152,7 +9231,7 @@ class HarmonyEmulatorApp:
 
         imgui.end_disabled()
         imgui.same_line(self._right_x(184.0))
-        imgui.begin_disabled(not snapshot.events or recording or self.input_operation_busy)
+        imgui.begin_disabled(not snapshot.events or input_active or self.input_operation_busy)
 
         if imgui.button(f"{fa.ICON_FA_DOWNLOAD}  Export JSON", (108.0, 30.0)):
 
@@ -9178,9 +9257,13 @@ class HarmonyEmulatorApp:
 
         if imgui.button("Close", (72.0, 30.0)):
 
-            if recording:
+            if input_active:
 
                 self._stop_input_recording()
+
+            if video_active:
+
+                self._stop_screen_recording()
 
             self._close_modal()
 
@@ -9384,6 +9467,103 @@ class HarmonyEmulatorApp:
         except (OSError, RuntimeError) as error:
 
             self._toast(f"Unable to export input recording: {error}", "error")
+
+    def _start_screen_recording(self,) -> None:
+
+        if self.screen_recording_busy:
+
+            return
+
+        try:
+            self.screen_recording_error = ""
+            self.backend.start_screen_recording(self._mark_screen_recording_dirty)
+            self._mark_screen_recording_dirty()
+            self._toast("Screen recording started", "success")
+
+        except (OSError, RuntimeError) as error:
+            self.screen_recording_error = str(error)
+            self._toast(f"Unable to start screen recording: {error}", "error")
+
+    def _stop_screen_recording(self,) -> None:
+
+        if self.screen_recording_busy:
+
+            return
+
+        self.screen_recording_busy = True
+
+        def worker() -> None:
+
+            try:
+                path = self.backend.stop_screen_recording()
+                self.events.put(
+
+                    (
+
+                        "screen-recording",
+                        (True, "Screen recording stopped", path),
+
+                    )
+
+                )
+
+            except Exception as error:
+                self.events.put(
+
+                    (
+
+                        "screen-recording",
+                        (False, "Unable to stop screen recording", str(error)),
+
+                    )
+
+                )
+
+        threading.Thread(
+
+            target=worker,
+            name="stop-screen-recording",
+            daemon=True,
+
+        ).start()
+
+    def _complete_screen_recording(self, success: bool, message: str, payload: Any,) -> None:
+
+        self.screen_recording_busy = False
+        self.screen_recording_error = "" if success else str(payload)
+        self._mark_screen_recording_dirty()
+        detail = f"{message}: {payload}" if payload else message
+        self._toast(detail, "success" if success else "error")
+
+    def _mark_screen_recording_dirty(self,) -> None:
+
+        self.screen_recording_dirty = True
+
+    def _refresh_screen_recording(self,) -> None:
+
+        now = time.monotonic()
+        active = self.screen_recording.state in {"Starting", "Recording", "Stopping"}
+
+        if not self.screen_recording_dirty and not active:
+
+            return
+
+        if now - self.screen_recording_refreshed_at < 0.2:
+
+            return
+
+        self.screen_recording_dirty = False
+        self.screen_recording = self.backend.screen_recording_snapshot()
+        self.screen_recording_refreshed_at = now
+
+    def _export_screen_recording(self, destination: Path,) -> None:
+
+        try:
+            result = self.backend.export_screen_recording(destination)
+            self._toast(f"Screen recording exported to {result}", "success")
+
+        except (OSError, RuntimeError) as error:
+            self._toast(f"Unable to export screen recording: {error}", "error")
 
     def _render_provisioning_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 
