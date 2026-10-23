@@ -56,10 +56,18 @@ class QemuDeviceSnapshot:
 class QmpClient:
     """Implementa o transporte JSON limitado às consultas do inspector."""
 
-    def __init__(self, port: int, host: str = QMP_HOST,) -> None:
+    def __init__(
+
+        self,
+        port: int,
+        host: str = QMP_HOST,
+        timeout: float = QMP_TIMEOUT_SECONDS,
+
+    ) -> None:
 
         self.host = host
         self.port = port
+        self.timeout = timeout
         self._sequence = 0
 
     def __enter__(self,) -> QmpClient:
@@ -69,10 +77,10 @@ class QmpClient:
             self._socket = socket.create_connection(
 
                 (self.host, self.port),
-                QMP_TIMEOUT_SECONDS,
+                self.timeout,
 
             )
-            self._socket.settimeout(QMP_TIMEOUT_SECONDS)
+            self._socket.settimeout(self.timeout)
             self._stream = self._socket.makefile("rwb", buffering=0)
             greeting = self._read_message()
 
