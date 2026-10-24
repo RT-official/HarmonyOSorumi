@@ -17,6 +17,7 @@ from urllib.error import URLError
 import psutil
 
 from gui.application_manager import ApplicationDetails, ApplicationEntry, ApplicationManagerProvider, ApplicationSnapshot
+from gui.arkui_inspector import ArkUiInspectorProvider, ArkUiNode, ArkUiSnapshot
 from gui.crash_analyzer import CrashAnalyzerProvider, CrashArtifact, CrashReport, CrashSnapshot
 from gui.filesystem_explorer import FileSystemEntry, FileSystemProvider, FileSystemSnapshot
 from gui.harmony_logs import HarmonyLogEvent, HarmonyLogProvider, HarmonyLogSnapshot
@@ -77,6 +78,7 @@ class EmulatorBackend:
         self._diagnostics_cache: dict[str, str] | None = None
         self._diagnostics_lock = threading.Lock()
         self._application_manager: ApplicationManagerProvider | None = None
+        self._arkui_inspector: ArkUiInspectorProvider | None = None
         self._crash_analyzer: CrashAnalyzerProvider | None = None
         self._filesystem: FileSystemProvider | None = None
         self._harmony_logs: HarmonyLogProvider | None = None
@@ -300,6 +302,7 @@ class EmulatorBackend:
     def stop(self, callback: OutputCallback,) -> None:
 
         self._application_manager = None
+        self._arkui_inspector = None
         self._crash_analyzer = None
         self._filesystem = None
         self.stop_harmony_logs()
@@ -734,6 +737,49 @@ class EmulatorBackend:
     def export_system_properties(destination: Path, snapshot: SystemPropertySnapshot,) -> Path:
 
         return SystemPropertyProvider.export_csv(destination, snapshot)
+
+    def arkui_inspector(self,) -> ArkUiInspectorProvider:
+        """Relaciona o inspector ao endpoint HDC pertencente à instância ativa."""
+
+        snapshot = self.runtime_snapshot()
+
+        if not snapshot.running:
+            raise RuntimeError("Start the HarmonyOS instance before inspecting ArkUI")
+
+        if not self.hdc_binary.is_file():
+            raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
+
+        if self._arkui_inspector is None or self._arkui_inspector.port != snapshot.hdc_port:
+
+            self._arkui_inspector = ArkUiInspectorProvider(
+
+                self.hdc_binary,
+                snapshot.hdc_port,
+
+            )
+
+        return self._arkui_inspector
+
+    def inspect_arkui(self, bundle: str = "", include_fonts: bool = False, separate_windows: bool = False,) -> ArkUiSnapshot:
+
+        return self.arkui_inspector().inspect(bundle, include_fonts, separate_windows)
+
+    def perform_arkui_action(self, node: ArkUiNode, action: str, text: str = "",) -> None:
+
+        self.arkui_inspector().perform(node, action, text)
+
+    def set_arkui_property(self, node: ArkUiNode, name: str, value: str,) -> None:
+
+        self.arkui_inspector().set_property(node, name, value)
+
+    def capture_arkui_node(self, node: ArkUiNode, destination: Path,) -> Path:
+
+        return self.arkui_inspector().capture(node, destination)
+
+    @staticmethod
+    def export_arkui(destination: Path, snapshot: ArkUiSnapshot,) -> Path:
+
+        return ArkUiInspectorProvider.export_json(destination, snapshot)
 
     def input_recording(self, on_change: Callable[[], None] | None = None,) -> InputRecordingProvider:
         """Relaciona o gravador ao endpoint HDC pertencente à instância ativa."""
