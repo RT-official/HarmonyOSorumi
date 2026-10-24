@@ -169,6 +169,22 @@ RESEARCH_TOOLS: tuple[ResearchToolSpec, ...] = (
     ),
     ResearchToolSpec(
 
+        "arkui",
+        "ArkUI Inspector",
+        "Analysis",
+        "Inspect the active HarmonyOS component hierarchy and interact with selected nodes.",
+        "Component",
+        "Filter type, ID, text, bundle or window",
+        "View",
+        ("All nodes", "Clickable", "Enabled", "Visible", "Text inputs"),
+        "Refresh",
+        ("COMPONENT", "ID", "TEXT", "BOUNDS", "STATE"),
+        "No ArkUI hierarchy",
+        "Refresh the active guest hierarchy through the uitest service.",
+
+    ),
+    ResearchToolSpec(
+
         "crashes",
         "Crash Analyzer",
         "Analysis",

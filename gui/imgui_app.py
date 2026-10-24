@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import queue
 import re
 import shlex
@@ -16,6 +17,7 @@ from imgui_bundle import ImVec2, ImVec4, hello_imgui, icons_fontawesome_4 as fa,
 from imgui_bundle import portable_file_dialogs as pfd
 
 from gui.application_manager import ApplicationDetails, ApplicationEntry, ApplicationSnapshot
+from gui.arkui_inspector import ArkUiNode, ArkUiSnapshot
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.crash_analyzer import CrashArtifact, CrashReport, CrashSnapshot
 from gui.filesystem_explorer import FileSystemEntry, FileSystemProvider, FileSystemSnapshot
@@ -269,6 +271,18 @@ class HarmonyEmulatorApp:
         self.properties_filtered: tuple[SystemProperty, ...] = ()
         self.properties_busy = False
         self.properties_error = ""
+        self.arkui_snapshot: ArkUiSnapshot | None = None
+        self.arkui_filtered: tuple[ArkUiNode, ...] = ()
+        self.arkui_selected: ArkUiNode | None = None
+        self.arkui_busy = False
+        self.arkui_error = ""
+        self.arkui_bundle = ""
+        self.arkui_input_text = ""
+        self.arkui_include_fonts = False
+        self.arkui_separate_windows = False
+        self.arkui_live_refresh = False
+        self.arkui_next_refresh = 0.0
+        self.arkui_edit_key = ""
         self.input_recording = self.backend.input_recording_snapshot()
         self.input_recording_dirty = False
         self.input_recording_refreshed_at = 0.0
@@ -418,6 +432,7 @@ class HarmonyEmulatorApp:
         self._refresh_kernel_events()
         self._refresh_input_recording()
         self._refresh_screen_recording()
+        self._poll_arkui_live()
         self._refresh_syscall_trace()
         self._poll_file_dialog()
         self._request_status()
@@ -2223,6 +2238,14 @@ class HarmonyEmulatorApp:
 
                 self._complete_system_properties(*payload)
 
+            elif event == "arkui":
+
+                self._complete_arkui(*payload)
+
+            elif event == "arkui-action":
+
+                self._complete_arkui_action(*payload)
+
             elif event == "input-operation":
 
                 self._complete_input_operation(*payload)
@@ -2990,6 +3013,14 @@ class HarmonyEmulatorApp:
 
             self._export_system_properties(Path(value))
 
+        elif isinstance(target, tuple) and target[0] == "arkui-export":
+
+            self._export_arkui(Path(value))
+
+        elif isinstance(target, tuple) and target[0] == "arkui-capture":
+
+            self._capture_arkui(Path(value))
+
         elif isinstance(target, tuple) and target[0] == "input-recording":
 
             self._export_input_recording(Path(value))
@@ -3486,6 +3517,21 @@ class HarmonyEmulatorApp:
 
                 self._load_system_properties()
 
+        elif key == "arkui":
+
+            self.arkui_snapshot = None
+            self.arkui_filtered = ()
+            self.arkui_selected = None
+            self.arkui_error = ""
+            self.arkui_bundle = ""
+            self.arkui_input_text = ""
+            self.arkui_edit_key = ""
+            self.arkui_next_refresh = 0.0
+
+            if self._is_active(instance):
+
+                self._load_arkui()
+
         elif key == "recording":
 
             self.input_recording = self.backend.input_recording_snapshot()
@@ -3597,6 +3643,12 @@ class HarmonyEmulatorApp:
         if spec.key == "properties":
 
             self._render_system_property_modal(spec, instance)
+
+            return
+
+        if spec.key == "arkui":
+
+            self._render_arkui_inspector_modal(spec, instance)
 
             return
 
@@ -8572,6 +8624,309 @@ class HarmonyEmulatorApp:
                 return item.value
 
         return "Unknown"
+
+    def _render_arkui_inspector_modal(self, spec: ResearchToolSpec, instance: InstanceRecord) -> None:
+        if not self._begin_modal("Research Tool", (1180.0, 760.0)):
+            return
+        active = self._is_active(instance)
+        snapshot = self.arkui_snapshot
+        selected = self.arkui_selected
+
+        imgui.text(spec.title)
+        imgui.text_colored(
+            palette(self.dark)["muted"],
+            "Inspect the active component hierarchy and perform coordinate-based uitest actions.",
+        )
+        imgui.begin_child("arkui-summary", (0.0, 66.0), imgui.ChildFlags_.borders)
+        values = (
+            ("INSTANCE", instance.name),
+            ("BUNDLE", snapshot.bundle if snapshot is not None and snapshot.bundle else "All windows"),
+            ("WINDOWS", str(snapshot.windows) if snapshot is not None else "0"),
+            ("NODES", f"{len(snapshot.nodes):,}" if snapshot is not None else "0"),
+        )
+        width = max(180.0, imgui.get_content_region_avail().x / 4.0)
+        for index, (label, value) in enumerate(values):
+            imgui.begin_group()
+            imgui.text_colored(palette(self.dark)["muted"], label)
+            imgui.text(value)
+            imgui.end_group()
+            if index < 3:
+                imgui.same_line((index + 1) * width)
+        imgui.end_child()
+
+        imgui.set_next_item_width(270.0)
+        changed, self.research_filter = imgui.input_text_with_hint(
+            "##arkui-filter",
+            spec.filter_hint,
+            self.research_filter,
+        )
+        imgui.same_line()
+        imgui.set_next_item_width(160.0)
+        view_changed, self.research_option = imgui.combo("##arkui-view", self.research_option, spec.options)
+        if changed or view_changed:
+            self._filter_arkui(spec)
+        imgui.same_line()
+        imgui.set_next_item_width(220.0)
+        _, self.arkui_bundle = imgui.input_text_with_hint(
+            "##arkui-bundle",
+            "Optional bundle filter",
+            self.arkui_bundle,
+        )
+        imgui.same_line()
+        _, self.arkui_separate_windows = imgui.checkbox("Separate windows", self.arkui_separate_windows)
+        imgui.same_line()
+        _, self.arkui_include_fonts = imgui.checkbox("Fonts", self.arkui_include_fonts)
+        imgui.same_line()
+        _, self.arkui_live_refresh = imgui.checkbox("Live", self.arkui_live_refresh)
+        imgui.same_line()
+        imgui.begin_disabled(self.arkui_busy or not active)
+
+        if self._primary_button(f"{fa.ICON_FA_SYNC}  Refresh", (96.0, 0.0)):
+            self._load_arkui()
+
+        imgui.end_disabled()
+
+        if not active:
+            imgui.text_colored(palette(self.dark)["error"], "Start this instance before inspecting ArkUI.")
+        elif self.arkui_error:
+            imgui.text_colored(palette(self.dark)["error"], self.arkui_error)
+        elif self.arkui_busy:
+            imgui.text_colored(palette(self.dark)["muted"], "Collecting the active ArkUI hierarchy...")
+        elif snapshot is not None:
+            imgui.text_colored(
+                palette(self.dark)["muted"],
+                f"Showing {len(self.arkui_filtered):,} of {len(snapshot.nodes):,} components captured at {snapshot.captured_at}",
+            )
+
+        table_height = max(230.0, imgui.get_content_region_avail().y - 250.0)
+        if imgui.begin_table("arkui-results", 5, TABLE_FLAGS, (0.0, table_height)):
+            imgui.table_setup_scroll_freeze(0, 1)
+            imgui.table_setup_column("COMPONENT", imgui.TableColumnFlags_.width_stretch, 250.0)
+            imgui.table_setup_column("ID", imgui.TableColumnFlags_.width_stretch, 220.0)
+            imgui.table_setup_column("TEXT", imgui.TableColumnFlags_.width_stretch, 260.0)
+            imgui.table_setup_column("BOUNDS", imgui.TableColumnFlags_.width_fixed, 150.0)
+            imgui.table_setup_column("STATE", imgui.TableColumnFlags_.width_fixed, 100.0)
+            imgui.table_headers_row()
+            clipper = imgui.ListClipper()
+            clipper.begin(len(self.arkui_filtered))
+            while clipper.step():
+                for index in range(clipper.display_start, clipper.display_end):
+                    node = self.arkui_filtered[index]
+                    imgui.table_next_row()
+                    imgui.table_next_column()
+                    label = f"{'  ' * min(node.depth, 12)}{node.node_type}##arkui-{node.key}"
+                    if imgui.selectable(
+                        label,
+                        selected is not None and selected.key == node.key,
+                        imgui.SelectableFlags_.span_all_columns,
+                    )[0]:
+                        self.arkui_selected = node
+                        selected = node
+                        self.arkui_edit_key = node.key
+                        self.arkui_input_text = node.text
+                    imgui.table_next_column(); imgui.text(node.component_id or "-")
+                    imgui.table_next_column(); imgui.text(one_line(node.text or node.description or "-", 80))
+                    imgui.table_next_column(); imgui.text(node.bounds.text if node.bounds is not None else "-")
+                    imgui.table_next_column(); imgui.text(node.state)
+            imgui.end_table()
+
+        selected = self.arkui_selected
+        imgui.begin_child("arkui-details", (0.0, 120.0), imgui.ChildFlags_.borders)
+        if selected is None:
+            self._empty_state("No component selected", "Select a hierarchy node to inspect its properties and actions.")
+        else:
+            imgui.text(f"{selected.node_type}  |  {selected.component_id or 'No component ID'}")
+            imgui.text_colored(
+                palette(self.dark)["muted"],
+                f"Bundle: {selected.bundle or '-'}  |  Window: {selected.window_id or '-'}  |  Bounds: {selected.bounds.text if selected.bounds else '-'}",
+            )
+            details = json.dumps(selected.attributes, indent=2, ensure_ascii=False, default=str)
+            imgui.input_text_multiline(
+                "##arkui-attributes",
+                details,
+                (-1.0, 58.0),
+                imgui.InputTextFlags_.read_only,
+            )
+        imgui.end_child()
+
+        imgui.begin_disabled(selected is None or self.arkui_busy or not active)
+        if imgui.button(f"{fa.ICON_FA_MOUSE_POINTER}  Click", (84.0, 30.0)) and selected is not None:
+            self._run_arkui_action(selected, "click")
+        imgui.same_line()
+        if imgui.button("Double Click", (100.0, 30.0)) and selected is not None:
+            self._run_arkui_action(selected, "double-click")
+        imgui.same_line()
+        if imgui.button("Long Click", (92.0, 30.0)) and selected is not None:
+            self._run_arkui_action(selected, "long-click")
+        imgui.same_line()
+        if imgui.button(f"{fa.ICON_FA_CAMERA}  Capture", (92.0, 30.0)):
+            destination = self.root / "runtime" / "gui" / "captures" / f"arkui-{datetime.now():%Y%m%d-%H%M%S}.png"
+            self.file_dialog = pfd.save_file("Save highlighted ArkUI component", str(destination))
+            self.file_dialog_target = ("arkui-capture", "save")
+        imgui.end_disabled()
+
+        imgui.begin_disabled(selected is None or self.arkui_busy or not active)
+        imgui.set_next_item_width(280.0)
+        _, self.arkui_input_text = imgui.input_text_with_hint(
+            "##arkui-input-text",
+            "Editable text value",
+            self.arkui_input_text,
+        )
+        imgui.same_line()
+        editable_text = selected is not None and selected.node_type in {"TextInput", "TextArea", "Search"}
+        imgui.begin_disabled(not editable_text)
+        if imgui.button("Apply Text", (88.0, 30.0)) and selected is not None:
+            self._set_arkui_property(selected, "text", self.arkui_input_text)
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.begin_disabled(selected is None or not selected.checkable)
+        if imgui.button("Toggle Checked", (112.0, 30.0)) and selected is not None:
+            self._set_arkui_property(selected, "checked", str(not selected.checked))
+        imgui.end_disabled()
+        imgui.same_line()
+        if imgui.button("Focus", (68.0, 30.0)) and selected is not None:
+            self._set_arkui_property(selected, "focused", "true")
+        imgui.same_line()
+        if imgui.button("Toggle Selected", (118.0, 30.0)) and selected is not None:
+            self._set_arkui_property(selected, "selected", str(not selected.selected))
+        imgui.end_disabled()
+        imgui.same_line(self._right_x(190.0))
+        imgui.begin_disabled(snapshot is None or self.arkui_busy)
+        if imgui.button(f"{fa.ICON_FA_DOWNLOAD}  Export JSON", (110.0, 30.0)):
+            destination = self.root / "runtime" / "gui" / "exports" / f"arkui-{datetime.now():%Y%m%d-%H%M%S}.json"
+            self.file_dialog = pfd.save_file("Export ArkUI hierarchy", str(destination))
+            self.file_dialog_target = ("arkui-export", "save")
+        imgui.end_disabled()
+        imgui.same_line()
+        if imgui.button("Close", (72.0, 30.0)):
+            self._close_modal()
+        imgui.end_popup()
+
+    def _load_arkui(self) -> None:
+        if self.arkui_busy:
+            return
+        self.arkui_busy = True
+        self.arkui_error = ""
+
+        def worker() -> None:
+            try:
+                snapshot = self.backend.inspect_arkui(
+                    self.arkui_bundle,
+                    self.arkui_include_fonts,
+                    self.arkui_separate_windows,
+                )
+                self.events.put(("arkui", (True, snapshot)))
+            except Exception as error:
+                self.events.put(("arkui", (False, str(error))))
+
+        threading.Thread(target=worker, name="arkui-inspector", daemon=True).start()
+
+    def _complete_arkui(self, success: bool, payload: Any) -> None:
+        self.arkui_busy = False
+        self.arkui_next_refresh = time.monotonic() + (1.5 if success else 4.0)
+        if not success:
+            self.arkui_error = str(payload)
+            return
+        selected_key = self.arkui_selected.key if self.arkui_selected is not None else ""
+        self.arkui_snapshot = payload
+        self._filter_arkui(RESEARCH_TOOL_BY_KEY["arkui"])
+        self.arkui_selected = next(
+            (node for node in self.arkui_filtered if node.key == selected_key),
+            self.arkui_filtered[0] if self.arkui_filtered else None,
+        )
+        if self.arkui_selected is not None and self.arkui_edit_key != self.arkui_selected.key:
+            self.arkui_edit_key = self.arkui_selected.key
+            self.arkui_input_text = self.arkui_selected.text
+
+    def _poll_arkui_live(self) -> None:
+        if not self.arkui_live_refresh or self.arkui_busy or time.monotonic() < self.arkui_next_refresh:
+            return
+        payload = self.modal_payload
+        if (
+            self.modal_name != "Research Tool"
+            or not isinstance(payload, tuple)
+            or not payload
+            or not isinstance(payload[0], ResearchToolSpec)
+            or payload[0].key != "arkui"
+        ):
+            return
+        self._load_arkui()
+
+    def _filter_arkui(self, spec: ResearchToolSpec) -> None:
+        if self.arkui_snapshot is None:
+            self.arkui_filtered = ()
+            self.arkui_selected = None
+            return
+        view = spec.options[self.research_option]
+        self.arkui_filtered = tuple(
+            node for node in self.arkui_snapshot.nodes if node.matches(self.research_filter, view)
+        )
+        if self.arkui_selected not in self.arkui_filtered:
+            self.arkui_selected = self.arkui_filtered[0] if self.arkui_filtered else None
+
+    def _run_arkui_action(self, node: ArkUiNode, action: str, text: str = "") -> None:
+        if self.arkui_busy:
+            return
+        self.arkui_busy = True
+        self.arkui_error = ""
+
+        def worker() -> None:
+            try:
+                self.backend.perform_arkui_action(node, action, text)
+                self.events.put(("arkui-action", (True, f"ArkUI {action} completed")))
+            except Exception as error:
+                self.events.put(("arkui-action", (False, str(error))))
+
+        threading.Thread(target=worker, name="arkui-action", daemon=True).start()
+
+    def _set_arkui_property(self, node: ArkUiNode, name: str, value: str) -> None:
+        if self.arkui_busy:
+            return
+        self.arkui_busy = True
+        self.arkui_error = ""
+
+        def worker() -> None:
+            try:
+                self.backend.set_arkui_property(node, name, value)
+                self.events.put(("arkui-action", (True, f"ArkUI {name} updated")))
+            except Exception as error:
+                self.events.put(("arkui-action", (False, str(error))))
+
+        threading.Thread(target=worker, name="arkui-property", daemon=True).start()
+
+    def _complete_arkui_action(self, success: bool, message: str) -> None:
+        self.arkui_busy = False
+        if not success:
+            self.arkui_error = message
+            self._toast(f"ArkUI action failed: {message}", "error")
+            return
+        self._toast(message, "success")
+        self._load_arkui()
+
+    def _capture_arkui(self, destination: Path) -> None:
+        selected = self.arkui_selected
+        if selected is None or self.arkui_busy:
+            return
+        self.arkui_busy = True
+
+        def worker() -> None:
+            try:
+                path = self.backend.capture_arkui_node(selected, destination)
+                self.events.put(("arkui-action", (True, f"Highlighted component saved to {path}")))
+            except Exception as error:
+                self.events.put(("arkui-action", (False, str(error))))
+
+        threading.Thread(target=worker, name="arkui-capture", daemon=True).start()
+
+    def _export_arkui(self, destination: Path) -> None:
+        if self.arkui_snapshot is None:
+            return
+        try:
+            path = self.backend.export_arkui(destination, self.arkui_snapshot)
+            self._toast(f"ArkUI hierarchy exported to {path}", "success")
+        except (OSError, RuntimeError) as error:
+            self._toast(f"Unable to export ArkUI hierarchy: {error}", "error")
+
 
     def _render_snapshots_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 
