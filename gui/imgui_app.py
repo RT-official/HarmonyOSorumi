@@ -376,7 +376,7 @@ class HarmonyEmulatorApp:
 
         hello_imgui.set_assets_folder(str(self.root / "gui" / "assets"))
         parameters = hello_imgui.RunnerParams()
-        parameters.app_window_params.window_title = "HarmonyOS Emulator Manager"
+        parameters.app_window_params.window_title = "HarmonyOS Emulator Manager - Kurumi"
         parameters.app_window_params.window_geometry.size = (1280, 820)
         parameters.app_window_params.restore_previous_geometry = True
         parameters.app_window_params.resizable = True
@@ -1538,27 +1538,43 @@ class HarmonyEmulatorApp:
     def _render_about(self,) -> None:
 
         self._ensure_diagnostics()
-        imgui.begin_child("about-brand", (0.0, 108.0), imgui.ChildFlags_.borders)
+        available = imgui.get_content_region_avail()
+        image_width = max(280.0, available.x - 24.0)
+        image_height = min(300.0, max(210.0, available.y * 0.42))
+        source_aspect = 1264.0 / 848.0
+        target_aspect = image_width / image_height
+        visible_height = min(1.0, source_aspect / target_aspect)
+        crop_top = (1.0 - visible_height) * 0.34
+        crop_bottom = crop_top + visible_height
+        brand_height = image_height + 76.0
+        imgui.begin_child("about-brand", (0.0, brand_height), imgui.ChildFlags_.borders)
+        title = "HarmonyOS Emulator Kurumi"
+        imgui.set_cursor_pos_y(imgui.get_cursor_pos_y() + 8.0)
+        imgui.push_font(self.font_bold, 18.0)
+        title_width = imgui.calc_text_size(title).x
+        imgui.set_cursor_pos_x(max(12.0, (imgui.get_content_region_avail().x - title_width) * 0.5))
+        imgui.text(title)
+        imgui.pop_font()
+        imgui.spacing()
+        imgui.separator()
+        imgui.spacing()
+        imgui.set_cursor_pos_x(max(12.0, (imgui.get_content_region_avail().x - image_width) * 0.5))
 
         try:
 
-            hello_imgui.image_from_asset("harmony-emulator.png", (68.0, 68.0))
+            hello_imgui.image_from_asset(
+
+                "kurumi-about.jpeg",
+                (image_width, image_height),
+                ImVec2(0.0, crop_top),
+                ImVec2(1.0, crop_bottom),
+
+            )
 
         except RuntimeError:
 
-            imgui.button("H", (68.0, 68.0))
+            imgui.button("HarmonyOS Emulator Kurumi", (image_width, image_height))
 
-        imgui.same_line()
-        imgui.begin_group()
-        imgui.text("HarmonyOS Emulator")
-        imgui.text_colored(
-
-            palette(self.dark)["muted"],
-            "Emulator Manager experimental interface",
-
-        )
-        imgui.text_colored(palette(self.dark)["muted"], "ImGui Bundle interface")
-        imgui.end_group()
         imgui.end_child()
         imgui.spacing()
         imgui.begin_child("about-diagnostics", (0.0, 0.0), imgui.ChildFlags_.borders)
