@@ -543,6 +543,7 @@ typedef struct Sdl2LinuxPreview {
     struct sdl2_console *console;
     int width;
     int height;
+    bool direct;
     bool source_window_hidden;
     bool pressed;
     bool auto_unlock_enabled;
@@ -590,6 +591,17 @@ static void sdl2_linux_preview_redraw( void ) {
     SDL_Rect content;
     int window_width;
     int window_height;
+
+    if (preview->direct) {
+
+        if (preview->console) {
+
+            sdl2_gl_redraw(preview->console);
+
+        }
+
+        return;
+    }
 
     if (!preview->window || !preview->renderer || !preview->texture) {
 
@@ -655,6 +667,12 @@ static void sdl2_linux_preview_shutdown( void ) {
 
     Sdl2LinuxPreview *preview = &sdl2_linux_preview;
 
+    if (preview->direct) {
+
+        memset(preview, 0, sizeof(*preview));
+        return;
+    }
+
     if (preview->texture) {
 
         SDL_DestroyTexture(preview->texture);
@@ -688,6 +706,29 @@ static bool sdl2_linux_preview_show( SDL_Window *source_window, int width, int h
 
     if (preview->window) {
 
+        return true;
+    }
+
+    preview->direct = g_strcmp0(
+        g_getenv("TELEPORT_SOFTWARE_PREVIEW"), "1") != 0;
+    preview->width = width;
+    preview->height = height;
+    preview->auto_unlock_enabled =
+        g_strcmp0(g_getenv("TELEPORT_AUTO_UNLOCK"), "1") == 0;
+    preview->auto_unlock_after =
+        g_get_monotonic_time() + 35 * G_USEC_PER_SEC;
+
+    if (preview->direct) {
+
+        /*
+         * O scanout SDL já compõe a textura compartilhada diretamente no
+         * framebuffer desta janela. Mantê-la visível evita copiar quase
+         * 15 MB da GPU para RAM e reescalar o frame em software a cada flush.
+         */
+        preview->window = source_window;
+        SDL_SetWindowTitle(source_window,
+                           "HarmonyOS Next - Keowu.re@Huawei");
+        SDL_ShowWindow(source_window);
         return true;
     }
 
@@ -737,11 +778,7 @@ static bool sdl2_linux_preview_show( SDL_Window *source_window, int width, int h
     }
 
     SDL_SetTextureBlendMode(preview->texture, SDL_BLENDMODE_NONE);
-    preview->width = width;
-    preview->height = height;
     preview->pixels = g_malloc0((size_t)width * height * 4);
-    preview->auto_unlock_enabled = g_strcmp0(g_getenv("TELEPORT_AUTO_UNLOCK"), "1") == 0;
-    preview->auto_unlock_after = g_get_monotonic_time() + 35 * G_USEC_PER_SEC;
     SDL_HideWindow(source_window);
     preview->source_window_hidden = true;
     atexit(sdl2_linux_preview_shutdown);
@@ -763,6 +800,12 @@ static void sdl2_linux_preview_readback( struct sdl2_console *scon ) {
     }
 
     preview->console = scon;
+
+    if (preview->direct) {
+
+        sdl2_linux_preview_auto_unlock();
+        return;
+    }
 
     if (preview->width != scon->w || preview->height != scon->h) {
 
@@ -1173,7 +1216,12 @@ void sdl2_gl_scanout_flush(DisplayChangeListener *dcl, uint32_t x, uint32_t y, u
 
     SDL_GetWindowSize(scon->real_window, &ww, &wh);
     egl_fb_setup_default(&scon->win_fb, ww, wh);
+#ifdef __linux__
+    egl_fb_blit(&scon->win_fb, &scon->guest_fb,
+                sdl2_linux_preview.direct ? false : !scon->y0_top);
+#else
     egl_fb_blit(&scon->win_fb, &scon->guest_fb, !scon->y0_top);
+#endif
 
     /*
      * Alguns formatos WGL preservam o alpha de destino mesmo quando a janela
