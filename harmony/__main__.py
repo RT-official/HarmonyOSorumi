@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from harmony.bootstrap import BootstrapError, prepare_harmony_guest
@@ -47,12 +48,35 @@ def command_start(arguments: argparse.Namespace) -> int:
     try:
 
         requirements = check_runtime_requirements(paths, arguments.config, arguments.hdc_port)
+        options = requirements.options
+
+        if arguments.accelerator != "auto":
+
+            cpu = "host" if arguments.accelerator == "kvm" else "qemu64" if arguments.accelerator == "whpx" else "max"
+            options = replace(options, accelerator=arguments.accelerator, cpu=cpu)
+
+        if arguments.cpus is not None:
+
+            if not 1 <= arguments.cpus <= 64:
+
+                raise ValueError("[X] virtual CPUs must be between 1 and 64")
+
+            options = replace(options, cpus=arguments.cpus)
+
+        if arguments.memory_mib is not None:
+
+            if arguments.memory_mib < 512:
+
+                raise ValueError("[X] memory must be at least 512 MiB")
+
+            options = replace(options, memory_mib=arguments.memory_mib)
+
         state = start_qemu(
 
             paths,
             arguments.config,
             requirements.images,
-            requirements.options,
+            options,
             requirements.hdc_port,
 
         )
@@ -590,6 +614,28 @@ def create_parser() -> argparse.ArgumentParser:
         type=int,
         default=HDC_HOST_PORT,
         help="host TCP port forwarded to the guest HDC service",
+
+    )
+    start.add_argument(
+
+        "--cpus",
+        type=int,
+        help="number of virtual CPUs assigned to HarmonyOS",
+
+    )
+    start.add_argument(
+
+        "--memory-mib",
+        type=int,
+        help="guest memory in MiB",
+
+    )
+    start.add_argument(
+
+        "--accelerator",
+        choices=("auto", "kvm", "whpx", "tcg"),
+        default="auto",
+        help="QEMU accelerator selected for this instance",
 
     )
     start.set_defaults(handler=command_start)

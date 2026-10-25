@@ -39,7 +39,7 @@ class InstanceRecord:
     version: str = "HarmonyOS NEXT"
     architecture: str = "x86_64"
     resolution: str = "456x976"
-    cpus: int = 2
+    cpus: int = 4
     memory_mib: int = 4096
     accelerator: str = "Auto"
     disk_size: str = "Auto"
@@ -75,13 +75,33 @@ class DownloadRecord:
     created_at: str = ""
 
 
+@dataclass(slots=True)
+class ImageRecord:
+    """Relaciona uma imagem instalada aos arquivos raw compartilhados."""
+
+    id: str
+    name: str
+    version: str
+    api: int
+    architecture: str
+    directory: str
+    kernel: str
+    source_ramdisk: str
+    runtime_ramdisk: str
+    system: str
+    vendor: str
+    sys_prod: str
+    userdata: str
+    installed_at: str = ""
+
+
 DEFAULT_SETTINGS: dict[str, Any] = {
 
     "appearance": "System",
     "instances_directory": "runtime/gui/instances",
     "images_directory": "runtime/gui/images",
     "downloads_directory": str(Path.home() / "Downloads" / "HarmonyOS"),
-    "default_cpus": 2,
+    "default_cpus": 4,
     "default_memory_mib": 4096,
     "default_accelerator": "Auto",
     "default_hdc_port": 8711,
@@ -103,6 +123,7 @@ class GuiStore:
         self.instances_path = self.data_directory / "instances.json"
         self.activity_path = self.data_directory / "activity.json"
         self.downloads_path = self.data_directory / "downloads.json"
+        self.images_path = self.data_directory / "images.json"
         self.settings_path = self.data_directory / "settings.json"
         self._records_lock = threading.RLock()
 
@@ -341,6 +362,34 @@ class GuiStore:
     def downloads(self,) -> list[DownloadRecord]:
 
         return self._records(self._read(self.downloads_path, []), DownloadRecord)
+
+    def images(self,) -> list[ImageRecord]:
+
+        return self._records(self._read(self.images_path, []), ImageRecord)
+
+    def save_images(self, records: list[ImageRecord],) -> None:
+
+        with self._records_lock:
+
+            self._write(self.images_path, [asdict(record) for record in records])
+
+    def upsert_image(self, record: ImageRecord,) -> None:
+
+        records = self.images()
+
+        for index, current in enumerate(records):
+
+            if current.id == record.id:
+
+                records[index] = record
+
+                break
+
+        else:
+
+            records.append(record)
+
+        self.save_images(records)
 
     def save_downloads(self, records: list[DownloadRecord],) -> None:
 

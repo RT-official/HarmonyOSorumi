@@ -294,7 +294,20 @@ class EmulatorBackend:
 
         self.run_cli(
 
-            ["start", instance.config, "--hdc-port", str(instance.hdc_port)],
+            [
+
+                "start",
+                instance.config,
+                "--hdc-port",
+                str(instance.hdc_port),
+                "--cpus",
+                str(instance.cpus),
+                "--memory-mib",
+                str(instance.memory_mib),
+                "--accelerator",
+                instance.accelerator.casefold(),
+
+            ],
             completed,
 
         )

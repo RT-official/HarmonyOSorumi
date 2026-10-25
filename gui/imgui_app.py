@@ -23,6 +23,7 @@ from gui.crash_analyzer import CrashArtifact, CrashReport, CrashSnapshot
 from gui.filesystem_explorer import FileSystemEntry, FileSystemProvider, FileSystemSnapshot
 from gui.harmony_logs import HarmonyLogEvent, HarmonyLogSnapshot
 from gui.http_proxy import HttpFlow, HttpProxyProvider, HttpProxySnapshot
+from gui.image_library import CATALOG, create_instance_disks, local_package_paths, validate_local_package
 from gui.input_recording import InputEvent, RecordingSnapshot
 from gui.imgui_theme import apply_theme, palette
 from gui.kernel_events import KernelEventSnapshot
@@ -35,7 +36,7 @@ from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWo
 from gui.research_tools import RESEARCH_TOOL_BY_KEY, RESEARCH_TOOLS, ResearchToolSpec
 from gui.screen_recording import ScreenRecordingSnapshot
 from gui.snapshots import SnapshotEntry
-from gui.store import DownloadRecord, GuiStore, InstanceRecord, instance_identifier
+from gui.store import DownloadRecord, GuiStore, ImageRecord, InstanceRecord, instance_identifier
 from gui.system_properties import SystemProperty, SystemPropertySnapshot
 from harmony.config import load_device_images, write_device_config
 from harmony.device import DeviceImages
@@ -335,10 +336,28 @@ class HarmonyEmulatorApp:
         self.instances = self.store.instances()
         self.activities = self.store.activities()
         self.downloads = self.store.downloads()
+        self.installed_images = self.store.images()
+        self.installed_image_sizes: dict[str, int] = {}
         self.image_sets: list[tuple[InstanceRecord, DeviceImages, int]] = []
         self.image_storage_rows: dict[str, tuple[tuple[str, str], ...]] = {}
         self.image_errors: dict[str, str] = {}
         image_paths: list[Path] = []
+
+        for image in self.installed_images:
+
+            paths = [
+
+                Path(image.kernel),
+                Path(image.source_ramdisk),
+                Path(image.runtime_ramdisk),
+                Path(image.system),
+                Path(image.vendor),
+                Path(image.sys_prod),
+                Path(image.userdata),
+
+            ]
+            self.installed_image_sizes[image.id] = self.backend.disk_usage(paths)
+            image_paths.extend(paths)
 
         for instance in self.instances:
 
@@ -717,7 +736,7 @@ class HarmonyEmulatorApp:
 
             ("Total instances", str(len(self.instances)), ""),
             ("Running", "1" if self.status_snapshot.running else "0", ""),
-            ("Configured", str(len(self.image_sets)), "image sets"),
+            ("Configured", str(len(self.installed_images)), "image sets"),
             ("Active downloads", str(active_downloads), ""),
             ("Used space", format_bytes(self.used_space), ""),
             ("Accelerator", self.tool_status["accelerator"], ""),
@@ -968,7 +987,7 @@ class HarmonyEmulatorApp:
 
                     instance.name,
                     False,
-                    imgui.SelectableFlags_.span_all_columns,
+                    imgui.SelectableFlags_.none,
                     ImVec2(0.0, 30.0),
 
                 )[0]:
@@ -1069,33 +1088,57 @@ class HarmonyEmulatorApp:
 
         if self.images_tab == "Available":
 
-            self._empty_state(
+            installed = {image.id for image in self.installed_images}
 
-                "No image catalog configured",
-                "Add a direct download or import files already present on this host.",
+            if imgui.begin_table("available-images", 4, TABLE_FLAGS, (0.0, -1.0)):
 
-            )
+                imgui.table_setup_column("NAME", imgui.TableColumnFlags_.width_stretch, 1.2)
+                imgui.table_setup_column("VERSION (API)", imgui.TableColumnFlags_.width_stretch, 2.0)
+                imgui.table_setup_column("ARCHITECTURE", imgui.TableColumnFlags_.width_stretch, 1.0)
+                imgui.table_setup_column("STATUS", imgui.TableColumnFlags_.width_fixed, 150.0)
+                imgui.table_headers_row()
 
-            if imgui.button("Open Downloads"):
+                for item in CATALOG:
 
-                self.page = "Downloads"
+                    imgui.table_next_row(0, 38.0)
+                    imgui.table_next_column(); imgui.align_text_to_frame_padding(); imgui.text(item.name)
+                    imgui.table_next_column(); imgui.align_text_to_frame_padding(); imgui.text(item.version)
+                    imgui.table_next_column(); imgui.align_text_to_frame_padding(); imgui.text(item.architecture)
+                    imgui.table_next_column(); imgui.align_text_to_frame_padding()
+
+                    if item.identifier in installed:
+
+                        self._status_text("Installed")
+
+                    elif item.available:
+
+                        if imgui.button(f"Open Downloads##{item.identifier}"):
+
+                            self.page = "Downloads"
+                            self._open_download_modal()
+
+                    else:
+
+                        imgui.text_colored(palette(self.dark)["muted"], "Coming soon")
+
+                imgui.end_table()
 
             return
 
-        if not self.image_sets:
+        if not self.installed_images:
 
             self._empty_state(
 
                 "No installed image sets",
-                "Import the kernel, ramdisk and QCOW2 partitions used by HarmonyOS.",
+                "Download a HarmonyOS system image or import files already available on this host.",
 
             )
 
             return
 
-        for instance, images, size in self.image_sets:
+        for image in self.installed_images:
 
-            imgui.push_id(f"image-{instance.id}")
+            imgui.push_id(f"image-{image.id}")
             imgui.begin_child(
 
                 "card",
@@ -1104,19 +1147,26 @@ class HarmonyEmulatorApp:
                 imgui.WindowFlags_.no_scrollbar | imgui.WindowFlags_.no_scroll_with_mouse,
 
             )
-            imgui.text(instance.version)
+            imgui.text(image.version)
             imgui.same_line()
             imgui.text_colored(
 
                 palette(self.dark)["muted"],
-                f"{instance.architecture}  |  {format_bytes(size)}",
+                f"API {image.api}  |  {image.architecture}  |  {format_bytes(self.installed_image_sizes.get(image.id, 0))}",
 
             )
             imgui.same_line(self._right_x(76.0))
 
             if imgui.button("Verify"):
 
-                self._validate_instance(instance)
+                try:
+
+                    validate_local_package(Path(image.directory), Path(image.runtime_ramdisk))
+                    self._toast(f"Verified {image.version}", "success")
+
+                except ValueError as error:
+
+                    self._toast(str(error), "error")
 
             imgui.separator()
 
@@ -1128,7 +1178,16 @@ class HarmonyEmulatorApp:
 
             ):
 
-                for name, path_value in asdict(images).items():
+                for name, path_value in (
+
+                    ("kernel", image.kernel),
+                    ("ramdisk", image.source_ramdisk),
+                    ("system", image.system),
+                    ("vendor", image.vendor),
+                    ("sys_prod", image.sys_prod),
+                    ("userdata", image.userdata),
+
+                ):
 
                     imgui.table_next_column()
                     imgui.text(name.replace("_", " ").upper())
@@ -2589,6 +2648,13 @@ class HarmonyEmulatorApp:
                 else str(settings["default_accelerator"])
 
             ),
+            "image_id": (
+
+                self.installed_images[0].id
+                if instance is None and self.installed_images
+                else "manual"
+
+            ),
 
         }
 
@@ -2672,26 +2738,96 @@ class HarmonyEmulatorApp:
 
                 self.instance_tab = "Images"
 
-                for key, label in self.IMAGE_FIELDS:
+                choices = [
 
-                    imgui.push_id(key)
-                    imgui.text_colored(palette(self.dark)["muted"], label.upper())
-                    imgui.set_next_item_width(-88.0)
-                    _, self.instance_form[key] = imgui.input_text_with_hint(
+                    f"{image.version} ({image.architecture})"
+                    for image in self.installed_images
 
-                        "##path",
-                        "Select an image file",
-                        str(self.instance_form[key]),
+                ]
+                identifiers = [image.id for image in self.installed_images]
+                choices.append("Import files manually")
+                identifiers.append("manual")
+                selected_identifier = str(self.instance_form.get("image_id", "manual"))
+                selected = (
+
+                    identifiers.index(selected_identifier)
+                    if selected_identifier in identifiers
+                    else len(identifiers) - 1
+
+                )
+                imgui.set_next_item_width(-1.0)
+                changed, selected = imgui.combo("System image", selected, choices)
+
+                if changed:
+
+                    self.instance_form["image_id"] = identifiers[selected]
+
+                    if identifiers[selected] != "manual":
+
+                        selected_image = next(
+
+                            image
+                            for image in self.installed_images
+                            if image.id == identifiers[selected]
+
+                        )
+                        self.instance_form["version"] = selected_image.version
+                        self.instance_form["architecture"] = selected_image.architecture
+
+                selected_identifier = str(self.instance_form.get("image_id", "manual"))
+
+                if selected_identifier != "manual":
+
+                    image = next(
+
+                        item
+                        for item in self.installed_images
+                        if item.id == selected_identifier
 
                     )
-                    imgui.same_line()
+                    imgui.spacing()
+                    self._key_value_table(
 
-                    if imgui.button("Browse", (78.0, 0.0)):
+                        "selected-image",
+                        (
 
-                        self.file_dialog = pfd.open_file(f"Select {label}")
-                        self.file_dialog_target = key
+                            ("Version", image.version),
+                            ("API", str(image.api)),
+                            ("Architecture", image.architecture),
+                            ("Location", image.directory),
 
-                    imgui.pop_id()
+                        ),
+
+                    )
+                    imgui.text_colored(
+
+                        palette(self.dark)["muted"],
+                        "Private QCOW2 overlays will be created for this instance.",
+
+                    )
+
+                else:
+
+                    for key, label in self.IMAGE_FIELDS:
+
+                        imgui.push_id(key)
+                        imgui.text_colored(palette(self.dark)["muted"], label.upper())
+                        imgui.set_next_item_width(-88.0)
+                        _, self.instance_form[key] = imgui.input_text_with_hint(
+
+                            "##path",
+                            "Select an image file",
+                            str(self.instance_form[key]),
+
+                        )
+                        imgui.same_line()
+
+                        if imgui.button("Browse", (78.0, 0.0)):
+
+                            self.file_dialog = pfd.open_file(f"Select {label}")
+                            self.file_dialog_target = key
+
+                        imgui.pop_id()
 
                 imgui.end_tab_item()
 
@@ -2763,6 +2899,8 @@ class HarmonyEmulatorApp:
 
     def _save_instance_form(self,) -> None:
 
+        created_directory: Path | None = None
+
         try:
 
             name = str(self.instance_form["name"]).strip()
@@ -2787,11 +2925,32 @@ class HarmonyEmulatorApp:
 
                 raise ValueError("HDC port must be between 1 and 65535")
 
+            selected_image_id = str(self.instance_form.get("image_id", "manual"))
+            selected_image = next(
+
+                (
+
+                    image
+                    for image in self.installed_images
+                    if image.id == selected_image_id
+
+                ),
+                None,
+
+            )
+            record: InstanceRecord | None = self.instance_form.get("record")
+
+            if selected_image is not None and record is None:
+
+                self.instance_form["version"] = selected_image.version
+                self.instance_form["architecture"] = selected_image.architecture
+
+            manual = record is not None or selected_image is None
             missing = [
 
                 label
                 for key, label in self.IMAGE_FIELDS
-                if not str(self.instance_form[key]).strip()
+                if manual and not str(self.instance_form[key]).strip()
 
             ]
 
@@ -2805,8 +2964,7 @@ class HarmonyEmulatorApp:
                 for key, _label in self.IMAGE_FIELDS
 
             }
-            images = DeviceImages(**image_values)
-            record: InstanceRecord | None = self.instance_form.get("record")
+            images = DeviceImages(**image_values) if manual else None
 
             if record is not None:
 
@@ -2838,6 +2996,22 @@ class HarmonyEmulatorApp:
                     )
                     suffix += 1
 
+                created_directory = directory
+
+                if selected_image is not None:
+
+                    images = create_instance_disks(
+
+                        selected_image,
+                        directory,
+                        self.backend.qemu_binary,
+
+                    )
+
+                if images is None:
+
+                    raise ValueError("Select an installed image or import image files manually")
+
                 config = directory / "device.json"
                 write_device_config(config, images)
                 record = self.store.create_instance(
@@ -2861,56 +3035,68 @@ class HarmonyEmulatorApp:
             self._toast(f"Configured {record.name}", "success")
             self._close_modal()
 
-        except (OSError, ValueError) as error:
+        except (OSError, RuntimeError, ValueError) as error:
+
+            if created_directory is not None and created_directory.exists():
+
+                shutil.rmtree(created_directory, ignore_errors=True)
 
             self.modal_error = str(error)
 
     def _open_download_modal(self,) -> None:
 
-        destination = (
-
-            Path(str(self.settings["downloads_directory"]))
-            / "harmonyos-image.zip"
-
-        )
-        self.download_form = {
-
-            "name": "",
-            "url": "",
-            "destination": str(destination),
-
-        }
+        self.download_form = {}
         self._open_modal("Download Image")
 
     def _render_download_modal(self,) -> None:
 
-        if not self._begin_modal("Download Image", (640.0, 300.0)):
+        if not self._begin_modal("Download Image", (700.0, 430.0)):
 
             return
 
-        imgui.text("Download HarmonyOS image")
-        imgui.separator()
-        self._form_text("Display name", "name", self.download_form, "HarmonyOS image")
-        self._form_text("Download URL", "url", self.download_form, "https://...")
-        imgui.text_colored(palette(self.dark)["muted"], "DESTINATION")
-        imgui.set_next_item_width(-88.0)
-        _, self.download_form["destination"] = imgui.input_text(
+        imgui.text("HarmonyOS NEXT system images")
+        imgui.text_colored(
 
-            "##download-destination",
-            self.download_form["destination"],
+            palette(self.dark)["muted"],
+            "Choose a version to add to the local image library.",
 
         )
-        imgui.same_line()
+        imgui.separator()
 
-        if imgui.button("Browse", (78.0, 0.0)):
+        installed = {image.id for image in self.installed_images}
 
-            self.file_dialog = pfd.save_file(
+        if imgui.begin_table("download-catalog", 3, TABLE_FLAGS, (0.0, 280.0)):
 
-                "Save image archive",
-                self.download_form["destination"],
+            imgui.table_setup_column("NAME", imgui.TableColumnFlags_.width_stretch, 1.2)
+            imgui.table_setup_column("VERSION (API)", imgui.TableColumnFlags_.width_stretch, 2.2)
+            imgui.table_setup_column("ACTIONS", imgui.TableColumnFlags_.width_fixed, 130.0)
+            imgui.table_headers_row()
 
-            )
-            self.file_dialog_target = ("download", "destination")
+            for item in CATALOG:
+
+                imgui.table_next_row(0, 40.0)
+                imgui.table_next_column(); imgui.align_text_to_frame_padding(); imgui.text(item.name)
+                imgui.table_next_column(); imgui.align_text_to_frame_padding(); imgui.text(item.version)
+                imgui.table_next_column()
+
+                if item.identifier in installed:
+
+                    imgui.align_text_to_frame_padding()
+                    self._status_text("Installed")
+
+                elif item.available:
+
+                    if self._primary_button(f"{fa.ICON_FA_DOWNLOAD}  Install##{item.identifier}"):
+
+                        self._install_local_image(item.identifier)
+
+                else:
+
+                    imgui.begin_disabled()
+                    imgui.button(f"Coming soon##{item.identifier}")
+                    imgui.end_disabled()
+
+            imgui.end_table()
 
         if self.modal_error:
 
@@ -2923,17 +3109,84 @@ class HarmonyEmulatorApp:
         )
         imgui.separator()
 
-        if imgui.button("Cancel", (90.0, 32.0)):
+        if imgui.button("Close", (90.0, 32.0)):
 
             self._close_modal()
 
-        imgui.same_line()
-
-        if self._primary_button("Download", (100.0, 32.0)):
-
-            self._save_download()
-
         imgui.end_popup()
+
+    def _install_local_image(self, identifier: str,) -> None:
+
+        item = next((entry for entry in CATALOG if entry.identifier == identifier), None)
+
+        if item is None or not item.available:
+
+            self.modal_error = "This HarmonyOS version is not available yet"
+
+            return
+
+        try:
+
+            image_directory, runtime_ramdisk = local_package_paths(self.root)
+            files = validate_local_package(image_directory, runtime_ramdisk)
+            image = ImageRecord(
+
+                id=item.identifier,
+                name=item.name,
+                version=item.version,
+                api=item.api,
+                architecture=item.architecture,
+                directory=str(image_directory),
+                kernel=str(files["kernel"]),
+                source_ramdisk=str(files["source_ramdisk"]),
+                runtime_ramdisk=str(files["runtime_ramdisk"]),
+                system=str(files["system"]),
+                vendor=str(files["vendor"]),
+                sys_prod=str(files["sys_prod"]),
+                userdata=str(files["userdata"]),
+                installed_at=datetime.now().astimezone().isoformat(timespec="seconds"),
+
+            )
+            total = self.backend.disk_usage(
+
+                [
+
+                    Path(image.kernel),
+                    Path(image.source_ramdisk),
+                    Path(image.system),
+                    Path(image.vendor),
+                    Path(image.sys_prod),
+                    Path(image.userdata),
+
+                ]
+
+            )
+            self.store.upsert_image(image)
+            self.store.upsert_download(
+
+                DownloadRecord(
+
+                    id=f"local-{item.identifier}",
+                    name=item.version,
+                    url=f"local://{image_directory}",
+                    destination=str(image_directory),
+                    status="Complete",
+                    progress=1.0,
+                    downloaded=total,
+                    total=total,
+                    created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
+
+                )
+
+            )
+            self.store.add_activity("success", "Image installed", item.version)
+            self._reload_data()
+            self._toast(f"Installed {item.version}", "success")
+            self._close_modal()
+
+        except (OSError, ValueError) as error:
+
+            self.modal_error = str(error)
 
     def _save_download(self,) -> None:
 
@@ -3125,10 +3378,17 @@ class HarmonyEmulatorApp:
         imgui.separator()
         imgui.text_wrapped(
 
-            f"Remove '{instance.name}' from the manager? Disk images will not be deleted."
+            f"Delete '{instance.name}' and its private QCOW2 disks? The installed HarmonyOS image will be preserved."
 
         )
-        active = self._is_active(instance)
+        runtime = self.backend.runtime_snapshot()
+        self.status_snapshot = runtime
+        active = (
+
+            runtime.running
+            and Path(runtime.config).resolve() == Path(instance.config).resolve()
+
+        )
 
         if active:
 
@@ -3154,14 +3414,33 @@ class HarmonyEmulatorApp:
 
         if self._primary_button("Delete", (90.0, 32.0)):
 
-            self.store.delete_instance(instance.id)
-            self.store.add_activity("info", "Instance removed", instance.name, instance.id)
-            self._reload_data()
-            self.detail_instance_id = ""
-            self._toast("Instance removed. Disk images were preserved.", "success")
-            self._close_modal()
+            try:
+
+                config = Path(instance.config).expanduser().resolve()
+                instance_directory = config.parent
+                managed_directory = (self.store.data_directory / "instances").resolve()
+
+                if instance_directory.is_relative_to(managed_directory):
+
+                    shutil.rmtree(instance_directory)
+
+                self.store.delete_instance(instance.id)
+                self.store.add_activity("info", "Instance deleted", instance.name, instance.id)
+                self._reload_data()
+                self.detail_instance_id = ""
+                self._toast("Instance and private disks deleted", "success")
+                self._close_modal()
+
+            except OSError as error:
+
+                self.modal_error = f"Unable to delete instance: {error}"
 
         imgui.end_disabled()
+
+        if self.modal_error:
+
+            imgui.text_colored(palette(self.dark)["error"], self.modal_error)
+
         imgui.end_popup()
 
     def _load_log(self,) -> None:
