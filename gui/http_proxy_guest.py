@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+import shlex
 import shutil
 import sqlite3
 from dataclasses import dataclass
@@ -18,6 +20,14 @@ PROXY_KEYS = (
     "settings.netmanager.proxy_exclusions",
 )
 TABLES = ("SETTINGSDATA", "USER_SETTINGSDATA_100")
+MISSION_PATTERN = re.compile(r"mission name #\[#([^:\]]+):([^:\]]+):([^\]]+)\]")
+
+
+@dataclass(frozen=True, slots=True)
+class ForegroundAbility:
+    bundle: str
+    module: str
+    ability: str
 
 
 @dataclass(slots=True)
@@ -42,6 +52,7 @@ class GuestProxyRouter:
         if self.state_path.is_file():
             raise RuntimeError("A guest proxy backup is already active; stop the current proxy first")
 
+        foreground = self._foreground_ability()
         stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
         backup = self.root / "runtime" / "proxy" / "backups" / stamp
         guest_backup = f"/data/local/tmp/harmony-proxy-backup-{stamp}"
@@ -64,10 +75,12 @@ class GuestProxyRouter:
             self._start_services()
 
         self._publish_proxy_change()
+        self._restart_foreground_ability(foreground)
 
     def restore(self) -> None:
         if not self.state_path.is_file():
             return
+        foreground = self._foreground_ability()
         state = self._read_state()
         current = state.backup / "current-settingsdata.db"
 
@@ -85,6 +98,7 @@ class GuestProxyRouter:
             self._start_services()
 
         self._publish_proxy_change()
+        self._restart_foreground_ability(foreground)
 
     def open_certificate_installer(self, certificate: Path) -> str:
         if not certificate.is_file():
@@ -217,6 +231,34 @@ class GuestProxyRouter:
         result = open_hdc_shell(self.binary, self.port, [command])
         if "successfully" not in result.stdout:
             raise RuntimeError("HarmonyOS did not publish the global HTTP proxy change event")
+
+    def _foreground_ability(self) -> ForegroundAbility | None:
+        result = open_hdc_shell(
+            self.binary,
+            self.port,
+            ["hidumper -s AbilityManagerService -a -l"],
+        )
+        for block in result.stdout.split("Mission ID #")[1:]:
+            if re.search(r"^\s*state #FOREGROUND\b", block, re.MULTILINE) is None:
+                continue
+            if re.search(r"^\s*launcher #1\b", block, re.MULTILINE) is not None:
+                return None
+            match = MISSION_PATTERN.search(block)
+            if match is not None:
+                return ForegroundAbility(*match.groups())
+        return None
+
+    def _restart_foreground_ability(self, foreground: ForegroundAbility | None) -> None:
+        if foreground is None:
+            return
+        bundle = shlex.quote(foreground.bundle)
+        module = shlex.quote(foreground.module)
+        ability = shlex.quote(foreground.ability)
+        command = (
+            f"aa force-stop {bundle} && sleep 1 && "
+            f"aa start -a {ability} -b {bundle} -m {module}"
+        )
+        open_hdc_shell(self.binary, self.port, [command])
 
     def _write_state(self, state: GuestProxyState) -> None:
         content = {
