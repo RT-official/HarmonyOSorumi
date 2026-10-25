@@ -345,7 +345,9 @@ def reload_sceneboard(binary: Path, port: int, timeout: float = 45,) -> None:
 
         if not previous:
 
-            raise WallpaperPreparationError("[X] SceneBoard process was not found")
+            # During the first boot the defaults are already in place before
+            # SceneBoard starts, so there is no running process to reload.
+            return
 
         open_hdc_shell(
 

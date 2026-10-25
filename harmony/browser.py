@@ -11,10 +11,12 @@ from harmony.hdc import (
     command_succeeded,
     connect_hdc,
     hdc_target,
+    install_hdc_package,
     run_hdc,
     start_harmony_ability,
 
 )
+from harmony.paths import ProjectPaths
 
 
 BROWSERCE_BUNDLE = "org.ohosdev.browserce"
@@ -61,6 +63,68 @@ class BrowserRuntimeState:
 
 class BrowserLaunchError(RuntimeError):
     """Essa classe indica que o BrowserCE não alcançou um estado gráfico estável."""
+
+
+class BrowserPreparationError(RuntimeError):
+    """Indica que o pacote BrowserCE não pôde ser preparado no guest."""
+
+
+def browserce_is_installed(binary: Path, port: int, timeout: float = 20,) -> bool:
+    connect_hdc(binary, port)
+    result = run_hdc(
+
+        binary,
+        ["-t", hdc_target(port), "shell", f"bm dump -n {BROWSERCE_BUNDLE}"],
+        timeout=timeout,
+
+    )
+    output = command_output(result)
+
+    if "failed to get information" in output.casefold():
+
+        return False
+
+    if not command_succeeded(result):
+
+        details = output or f"exit code {result.returncode}"
+
+        raise BrowserPreparationError(f"[X] unable to inspect BrowserCE: {details}")
+
+    if (
+        f"{BROWSERCE_BUNDLE}:" in output
+        or f'"bundleName": "{BROWSERCE_BUNDLE}"' in output
+    ):
+
+        return True
+
+    raise BrowserPreparationError(f"[X] BrowserCE probe returned an unknown response: {output or '(empty)'}")
+
+
+def ensure_browserce(paths: ProjectPaths, binary: Path, port: int, timeout: float = 180,) -> bool:
+
+    if browserce_is_installed(binary, port):
+
+        return False
+
+    package = paths.browserce_hap
+
+    if not package.is_file():
+
+        raise BrowserPreparationError(f"[X] BrowserCE package was not found: {package}")
+
+    try:
+
+        install_hdc_package(binary, port, package, timeout)
+
+    except HdcCommandError as error:
+
+        raise BrowserPreparationError(f"[X] unable to install BrowserCE: {error}") from error
+
+    if not browserce_is_installed(binary, port):
+
+        raise BrowserPreparationError("[X] BrowserCE installation was not published by Bundle Manager")
+
+    return True
 
 
 def parse_process_identifiers(value: str,) -> tuple[int, ...]:

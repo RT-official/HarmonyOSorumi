@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harmony.arkweb import ArkWebPreparationError, ensure_arkweb_core
+from harmony.browser import BrowserPreparationError, ensure_browserce
 from harmony.hdc import (
 
     HdcCommandError,
@@ -12,6 +13,7 @@ from harmony.hdc import (
     wait_for_hdc,
 
 )
+from harmony.input_method import InputMethodPreparationError, ensure_virtual_keyboard
 from harmony.paths import ProjectPaths
 from harmony.sceneboard import SceneBoardState
 from harmony.session import SessionPreparationError, ensure_desktop_unlocked
@@ -29,10 +31,12 @@ class BootstrapResult:
 
     wallpapers_installed: bool
     arkweb_installed: bool
+    browserce_installed: bool
+    virtual_keyboard_initialized: bool
     scene_board: SceneBoardState
 
 
-def prepare_harmony_guest(paths: ProjectPaths, binary: Path, state: RuntimeState, hdc_timeout: float = 180, transfer_timeout: float = 300, install_timeout: float = 180, arkweb_timeout: float = 30, unlock_timeout: float = 45,) -> BootstrapResult:
+def prepare_harmony_guest(paths: ProjectPaths, binary: Path, state: RuntimeState, hdc_timeout: float = 180, transfer_timeout: float = 300, install_timeout: float = 180, arkweb_timeout: float = 30, unlock_timeout: float = 180,) -> BootstrapResult:
     """
     Prepara serviços e interface somente depois que o QEMU já foi iniciado.
     A ordem reproduz o fluxo estabilizado durante a pesquisa: o HDC deve estar
@@ -53,6 +57,15 @@ def prepare_harmony_guest(paths: ProjectPaths, binary: Path, state: RuntimeState
             transfer_timeout,
 
         )
+        keep_harmony_display_awake(binary, state.hdc_port)
+        scene_board = ensure_desktop_unlocked(
+
+            binary,
+            state.hdc_port,
+            state.pid,
+            unlock_timeout,
+
+        )
         arkweb_installed = ensure_arkweb_core(
 
             paths,
@@ -63,18 +76,24 @@ def prepare_harmony_guest(paths: ProjectPaths, binary: Path, state: RuntimeState
             arkweb_timeout,
 
         )
-        keep_harmony_display_awake(binary, state.hdc_port)
-        scene_board = ensure_desktop_unlocked(
+        browserce_installed = ensure_browserce(
+
+            paths,
+            binary,
+            state.hdc_port,
+            install_timeout,
+
+        )
+        virtual_keyboard_initialized = ensure_virtual_keyboard(
 
             binary,
             state.hdc_port,
-            state.pid,
             unlock_timeout,
 
         )
         configure_harmony_network(binary, state.hdc_port)
 
-    except (ArkWebPreparationError, HdcCommandError, SessionPreparationError, WallpaperPreparationError) as error:
+    except (ArkWebPreparationError, BrowserPreparationError, HdcCommandError, InputMethodPreparationError, SessionPreparationError, WallpaperPreparationError) as error:
 
         raise BootstrapError(f"[X] unable to prepare the HarmonyOS guest: {error}") from error
 
@@ -82,6 +101,8 @@ def prepare_harmony_guest(paths: ProjectPaths, binary: Path, state: RuntimeState
 
         wallpapers_installed=wallpapers_installed,
         arkweb_installed=arkweb_installed,
+        browserce_installed=browserce_installed,
+        virtual_keyboard_initialized=virtual_keyboard_initialized,
         scene_board=scene_board,
 
     )

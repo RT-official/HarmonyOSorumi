@@ -317,8 +317,12 @@ def command_prepare(arguments: argparse.Namespace) -> int:
         return 1
 
     arkweb = "installed" if result.arkweb_installed else "already available"
+    browserce = "installed" if result.browserce_installed else "already available"
+    keyboard = "initialized" if result.virtual_keyboard_initialized else "already configured"
     wallpapers = "installed" if result.wallpapers_installed else "already configured"
     print(f"[OK] HarmonyOS guest is ready: ArkWebCore {arkweb}")
+    print(f"BrowserCE: {browserce}")
+    print(f"Virtual keyboard: {keyboard}")
     print(f"Wallpapers: {wallpapers}")
     print(f"SceneBoard: {result.scene_board.focus.value}")
 
@@ -682,7 +686,7 @@ def create_parser() -> argparse.ArgumentParser:
 
         "--unlock-timeout",
         type=float,
-        default=45,
+        default=180,
         help="maximum SceneBoard unlock time in seconds",
 
     )
@@ -730,7 +734,7 @@ def create_parser() -> argparse.ArgumentParser:
 
         "--unlock-timeout",
         type=float,
-        default=45,
+        default=180,
         help="maximum SceneBoard unlock time in seconds",
 
     )
