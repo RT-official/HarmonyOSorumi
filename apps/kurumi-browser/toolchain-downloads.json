@@ -1,0 +1,8 @@
+{
+  "enabled": false,
+  "version": "5.1.1.850",
+  "platforms": {
+    "linux-x86_64": { "url": null, "sha256": null },
+    "windows-x86_64": { "url": null, "sha256": null }
+  }
+}
