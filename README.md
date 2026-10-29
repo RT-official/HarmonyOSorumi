@@ -23,7 +23,7 @@ The current implementation provides:
 - KVM acceleration on Linux and WHPX on Windows
 - HDC, shell access, and file transfers between the host and guest
 - User-mode networking without requiring TAP or a bridge
-- Automatic ArkWeb, SceneBoard, and BrowserCE preparation during the first boot
+- Automatic ArkWeb, SceneBoard, and Kurumi Browser preparation during the first boot
 - Guest startup, state, log, and shutdown management
 
 The goal is to make it easier to use other images in the future, but current compatibility is tied to the image and partition layout found in the researched emulator.
@@ -185,7 +185,7 @@ The physical keyboard is forwarded to HarmonyOS while the emulator window has fo
 
 `harmony start` begins preparing the guest in the background. The process waits for HDC, checks ArkWeb, extracts and installs `ArkWebCore.hap` when necessary, wakes the display, and waits for SceneBoard to release the desktop.
 
-ArkWeb artifacts are obtained from the guest image itself and stored in `runtime/shared/`. They are reused on later boots when necessary. The `harmony browser` command waits for this preparation to finish and starts BrowserCE only after the compositor is stable.
+ArkWeb artifacts are obtained from the guest image itself and stored in `runtime/shared/`. They are reused on later boots when necessary. The `harmony browser` command waits for this preparation to finish and starts Kurumi Browser only after the compositor is stable.
 
 Runtime logs are stored at:
 

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harmony.arkweb import ArkWebPreparationError, ensure_arkweb_core
-from harmony.browser import BrowserPreparationError, ensure_browserce
+from harmony.browser import BrowserPreparationError, ensure_browser
 from harmony.hdc import (
 
     HdcCommandError,
@@ -31,7 +31,7 @@ class BootstrapResult:
 
     wallpapers_installed: bool
     arkweb_installed: bool
-    browserce_installed: bool
+    browser_installed: bool
     virtual_keyboard_initialized: bool
     scene_board: SceneBoardState
 
@@ -76,7 +76,7 @@ def prepare_harmony_guest(paths: ProjectPaths, binary: Path, state: RuntimeState
             arkweb_timeout,
 
         )
-        browserce_installed = ensure_browserce(
+        browser_installed = ensure_browser(
 
             paths,
             binary,
@@ -101,7 +101,7 @@ def prepare_harmony_guest(paths: ProjectPaths, binary: Path, state: RuntimeState
 
         wallpapers_installed=wallpapers_installed,
         arkweb_installed=arkweb_installed,
-        browserce_installed=browserce_installed,
+        browser_installed=browser_installed,
         virtual_keyboard_initialized=virtual_keyboard_initialized,
         scene_board=scene_board,
 

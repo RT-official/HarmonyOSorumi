@@ -50,10 +50,10 @@ class ProjectPaths:
         return self.shared_runtime / "ArkWebCore.hap"
 
     @property
-    def browserce_hap(self) -> Path:
-        """Mantém o BrowserCE usado para completar imagens oficiais limpas."""
+    def kurumi_browser_hap(self) -> Path:
+        """Localiza o navegador pré-compilado distribuído com o projeto."""
 
-        return self.shared_runtime / "BrowserCE-1.2.1.hap"
+        return self.root / "assets" / "browser" / "KurumiBrowser.hap"
 
     @property
     def wallpaper_assets(self) -> Path:

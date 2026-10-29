@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from harmony.bootstrap import BootstrapError, prepare_harmony_guest
-from harmony.browser import BrowserLaunchError, launch_browserce
+from harmony.browser import BrowserLaunchError, launch_browser
 from harmony.config import DeviceConfigError, load_device_images, write_device_config
 from harmony.device import DeviceImages
 from harmony.hdc import (
@@ -317,11 +317,11 @@ def command_prepare(arguments: argparse.Namespace) -> int:
         return 1
 
     arkweb = "installed" if result.arkweb_installed else "already available"
-    browserce = "installed" if result.browserce_installed else "already available"
+    browser_status = "installed" if result.browser_installed else "already available"
     keyboard = "initialized" if result.virtual_keyboard_initialized else "already configured"
     wallpapers = "installed" if result.wallpapers_installed else "already configured"
     print(f"[OK] HarmonyOS guest is ready: ArkWebCore {arkweb}")
-    print(f"BrowserCE: {browserce}")
+    print(f"Kurumi Browser: {browser_status}")
     print(f"Virtual keyboard: {keyboard}")
     print(f"Wallpapers: {wallpapers}")
     print(f"SceneBoard: {result.scene_board.focus.value}")
@@ -344,7 +344,7 @@ def command_browser(arguments: argparse.Namespace) -> int:
         binary = require_hdc_binary(paths)
         state = wait_for_bootstrap_process(paths, state, arguments.bootstrap_timeout)
         prepare_harmony_guest(paths, binary, state)
-        browser = launch_browserce(binary, state.hdc_port, arguments.timeout)
+        browser = launch_browser(binary, state.hdc_port, arguments.timeout)
 
     except (BrowserLaunchError, BootstrapError, RuntimePreparationError, RuntimeStateError) as error:
 
@@ -353,7 +353,7 @@ def command_browser(arguments: argparse.Namespace) -> int:
         return 1
 
     processes = ", ".join(str(pid) for pid in browser.browser_processes)
-    print(f"[OK] BrowserCE is running with PID {processes}")
+    print(f"[OK] Kurumi Browser is running with PID {processes}")
     print(f"Composer: {browser.composer_pid}")
 
     return 0
@@ -743,7 +743,7 @@ def create_parser() -> argparse.ArgumentParser:
     browser = commands.add_parser(
 
         "browser",
-        help="prepare the guest and start BrowserCE",
+        help="prepare the guest and start Kurumi Browser",
 
     )
     browser.add_argument(
@@ -759,7 +759,7 @@ def create_parser() -> argparse.ArgumentParser:
         "--timeout",
         type=float,
         default=180,
-        help="maximum BrowserCE startup time in seconds",
+        help="maximum Kurumi Browser startup time in seconds",
 
     )
     browser.set_defaults(handler=command_browser)
