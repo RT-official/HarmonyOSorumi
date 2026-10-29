@@ -3,6 +3,7 @@ import { preferences } from '@kit.ArkData';
 import { request } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { webview } from '@kit.ArkWeb';
+import { DUCK_AI_COMPATIBILITY_SCRIPT } from '../compat/DuckAi';
 
 const HOME_URL: string = 'https://github.com/keowu/HarmonyOS';
 const SEARCH_URL: string = 'https://duckduckgo.com/?q=';
@@ -326,6 +327,17 @@ struct BrowserPage {
         this.refreshTabs();
       });
     return true;
+  }
+
+  private installDuckAiCompatibility(tab: BrowserTab): void {
+    if (!tab.url.startsWith('https://duck.ai/')) {
+      return;
+    }
+
+    tab.controller.runJavaScript(DUCK_AI_COMPATIBILITY_SCRIPT).catch((error: Error) => {
+      tab.error = `Unable to enable Duck.ai compatibility: ${String(error)}`;
+      this.refreshTabs();
+    });
   }
 
   private closeTab(tabId: number): void {
@@ -1018,6 +1030,7 @@ struct BrowserPage {
               if (this.prepareDuckAiStorage(tab)) {
                 return;
               }
+              this.installDuckAiCompatibility(tab);
               this.updateHistoryState(tab);
               this.recordVisit(tab);
               this.refreshTabs();
