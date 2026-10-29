@@ -1,0 +1,9 @@
+{
+  "name": "entry",
+  "version": "0.1.0",
+  "description": "Kurumi Browser entry module",
+  "main": "",
+  "author": "Keowu",
+  "license": "Apache-2.0",
+  "dependencies": {}
+}

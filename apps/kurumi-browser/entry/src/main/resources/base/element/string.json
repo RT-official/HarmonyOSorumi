@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Kurumi Browser entry module"
+    },
+    {
+      "name": "main_ability_desc",
+      "value": "Browse the web with ArkWeb"
+    },
+    {
+      "name": "main_ability_label",
+      "value": "Kurumi Browser"
+    }
+  ]
+}

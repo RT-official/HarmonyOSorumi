@@ -1,0 +1,13 @@
+.hvigor/
+.toolchain/
+.idea/
+__pycache__/
+build/
+entry/build/
+local.properties
+node_modules/
+oh_modules/
+*.p12
+*.cer
+*.p7b
+*.pem
