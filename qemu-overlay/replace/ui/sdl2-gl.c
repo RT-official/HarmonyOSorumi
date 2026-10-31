@@ -544,6 +544,9 @@ typedef struct Sdl2LinuxPreview {
     int width;
     int height;
     bool direct;
+    bool booting;
+    Uint32 boot_last_draw;
+    SDL_Surface *boot_pixels;
     bool source_window_hidden;
     bool pressed;
     bool auto_unlock_enabled;
@@ -583,6 +586,77 @@ static SDL_Rect sdl2_linux_preview_content_rect( int window_width, int window_he
     }
 
     return content;
+}
+
+/* The splash uses the existing GL window; no guest readback is introduced. */
+static void sdl2_linux_preview_boot(void) {
+    Sdl2LinuxPreview *preview = &sdl2_linux_preview;
+    struct sdl2_console *scon = preview->console;
+    SDL_Surface *image = preview->boot_pixels;
+    int width, height;
+    GLfloat clear[4];
+    GLint framebuffer, box[4];
+    GLboolean scissor;
+    GLboolean mask[4];
+
+    if (!preview->booting || !preview->direct || !scon || !image ||
+        SDL_GetTicks() - preview->boot_last_draw < 40) {
+        return;
+    }
+    preview->boot_last_draw = SDL_GetTicks();
+    if (SDL_GL_MakeCurrent(scon->real_window, scon->winctx) != 0) {
+        return;
+    }
+    SDL_GL_GetDrawableSize(scon->real_window, &width, &height);
+    SDL_Rect content = sdl2_linux_preview_content_rect(width, height);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
+    glGetIntegerv(GL_SCISSOR_BOX, box);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+    glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+    scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    for (int row = 0; row < image->h; row++) {
+        uint32_t *pixels = (uint32_t *)((uint8_t *)image->pixels + row * image->pitch);
+        for (int col = 0; col < image->w;) {
+            uint32_t color = pixels[col];
+            int end = col + 1;
+            while (end < image->w && pixels[end] == color) end++;
+            if (color & 0x00ffffff) {
+                int left = content.x + col * content.w / image->w;
+                int right = content.x + end * content.w / image->w;
+                int top = content.y + row * content.h / image->h;
+                int bottom = content.y + (row + 1) * content.h / image->h;
+                glScissor(left, height - bottom, MAX(1, right - left), MAX(1, bottom - top));
+                glClearColor(((color >> 16) & 255) / 255.0f,
+                             ((color >> 8) & 255) / 255.0f, (color & 255) / 255.0f, 1);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
+            col = end;
+        }
+    }
+    int phase = SDL_GetTicks() / 80 % 12;
+    int radius = MAX(5, content.w / 40);
+    for (int i = 0; i < 12; i++) {
+        double angle = i * 6.283185307179586 / 12;
+        float shade = (45 + ((i + 12 - phase) % 12) * 17) / 255.0f;
+        int x = content.x + content.w / 2 + SDL_cos(angle) * radius;
+        int y = content.y + content.h * 56 / 100 + SDL_sin(angle) * radius;
+        glScissor(x, height - y, MAX(2, radius / 4), MAX(2, radius / 4));
+        glClearColor(shade, shade, shade, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    SDL_GL_SwapWindow(scon->real_window);
+    glScissor(box[0], box[1], box[2], box[3]);
+    if (!scissor) glDisable(GL_SCISSOR_TEST);
+    glColorMask(mask[0], mask[1], mask[2], mask[3]);
+    glClearColor(clear[0], clear[1], clear[2], clear[3]);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+    SDL_GL_MakeCurrent(scon->real_window, NULL);
 }
 
 static void sdl2_linux_preview_redraw( void ) {
@@ -666,6 +740,10 @@ static void sdl2_linux_preview_auto_unlock( void ) {
 static void sdl2_linux_preview_shutdown( void ) {
 
     Sdl2LinuxPreview *preview = &sdl2_linux_preview;
+    if (preview->boot_pixels) {
+        SDL_FreeSurface(preview->boot_pixels);
+        preview->boot_pixels = NULL;
+    }
 
     if (preview->direct) {
 
@@ -711,6 +789,14 @@ static bool sdl2_linux_preview_show( SDL_Window *source_window, int width, int h
 
     preview->direct = g_strcmp0(
         g_getenv("TELEPORT_SOFTWARE_PREVIEW"), "1") != 0;
+    preview->booting = true;
+    if (g_getenv("TELEPORT_BOOT_SPLASH")) {
+        SDL_Surface *image = SDL_LoadBMP(g_getenv("TELEPORT_BOOT_SPLASH"));
+        if (image) {
+            preview->boot_pixels = SDL_ConvertSurfaceFormat(image, SDL_PIXELFORMAT_ARGB8888, 0);
+            SDL_FreeSurface(image);
+        }
+    }
     preview->width = width;
     preview->height = height;
     preview->auto_unlock_enabled =
@@ -726,6 +812,11 @@ static bool sdl2_linux_preview_show( SDL_Window *source_window, int width, int h
          * 15 MB da GPU para RAM e reescalar o frame em software a cada flush.
          */
         preview->window = source_window;
+        if (SDL_GetDisplayUsableBounds(0, &usable) == 0) {
+            window_height = MIN(height, usable.h * 9 / 10);
+            window_width = (int)((int64_t)width * window_height / height);
+            SDL_SetWindowSize(source_window, window_width, window_height);
+        }
         SDL_SetWindowTitle(source_window,
                            "HarmonyOS Next - Keowu.re@Huawei");
         SDL_ShowWindow(source_window);
@@ -800,6 +891,11 @@ static void sdl2_linux_preview_readback( struct sdl2_console *scon ) {
     }
 
     preview->console = scon;
+    preview->booting = false;
+    if (preview->boot_pixels) {
+        SDL_FreeSurface(preview->boot_pixels);
+        preview->boot_pixels = NULL;
+    }
 
     if (preview->direct) {
 
@@ -1038,6 +1134,11 @@ void sdl2_gl_switch(DisplayChangeListener *dcl, DisplaySurface *new_surface) {
             sdl2_windows_preview_show(scon->real_window, 1344, 2772);
 
         }
+#elif defined(__linux__)
+        if (qemu_console_get_index(dcl->con) == 0) {
+            sdl2_linux_preview_show(scon->real_window, 1344, 2772);
+            sdl2_linux_preview.console = scon;
+        }
 #endif
     
     } else if (old_surface && ((surface_width(old_surface)  != surface_width(new_surface)) || (surface_height(old_surface) != surface_height(new_surface)))) {
@@ -1067,6 +1168,7 @@ void sdl2_gl_refresh(DisplayChangeListener *dcl) {
     sdl2_poll_events(scon);
 
 #ifdef __linux__
+    sdl2_linux_preview_boot();
     sdl2_linux_preview_auto_unlock();
 #endif
 

@@ -371,6 +371,9 @@ def windows_qemu_environment(environment: dict[str, str]) -> dict[str, str]:
 def build_qemu_environment() -> dict[str, str]:
 
     environment = os.environ.copy()
+    environment["TELEPORT_BOOT_SPLASH"] = str(
+        Path(__file__).resolve().parents[1] / "assets" / "boot" / "splash.bmp"
+    )
 
     if os.name == "nt":
 
