@@ -64,8 +64,9 @@ static int guest_x, guest_y;
 static SDL_Cursor *guest_sprite;
 static Notifier mouse_mode_notifier;
 
-#define SDL2_REFRESH_INTERVAL_BUSY 10
-#define SDL2_MAX_IDLE_COUNT (2 * GUI_REFRESH_INTERVAL_DEFAULT \
+#define SDL2_REFRESH_INTERVAL_BUSY 4
+#define SDL2_REFRESH_INTERVAL_VISIBLE 8
+#define SDL2_MAX_IDLE_COUNT (2 * SDL2_REFRESH_INTERVAL_VISIBLE \
                              / SDL2_REFRESH_INTERVAL_BUSY + 1)
 
 static void sdl_update_caption(struct sdl2_console *scon);
@@ -825,7 +826,7 @@ static void handle_windowevent(SDL_Event *ev) {
         break;
     case SDL_WINDOWEVENT_RESTORED:
         
-        update_displaychangelistener(&scon->dcl, GUI_REFRESH_INTERVAL_DEFAULT);
+        update_displaychangelistener(&scon->dcl, SDL2_REFRESH_INTERVAL_VISIBLE);
         
         break;
     case SDL_WINDOWEVENT_MINIMIZED:
@@ -870,6 +871,37 @@ static void handle_windowevent(SDL_Event *ev) {
     
 }
 
+/* Collapse only adjacent motion events; never cross a button or key boundary. */
+static bool sdl2_poll_latest_event(SDL_Event *event) {
+
+    SDL_Event next;
+
+    if (!SDL_PollEvent(event)) {
+        return false;
+    }
+
+    while (event->type == SDL_MOUSEMOTION &&
+           SDL_PeepEvents(&next, 1, SDL_PEEKEVENT,
+                          SDL_FIRSTEVENT, SDL_LASTEVENT) == 1 &&
+           next.type == SDL_MOUSEMOTION &&
+           next.motion.windowID == event->motion.windowID &&
+           next.motion.which == event->motion.which &&
+           next.motion.state == event->motion.state) {
+        int xrel = event->motion.xrel;
+        int yrel = event->motion.yrel;
+
+        if (SDL_PeepEvents(&next, 1, SDL_GETEVENT,
+                           SDL_FIRSTEVENT, SDL_LASTEVENT) != 1) {
+            break;
+        }
+        *event = next;
+        event->motion.xrel += xrel;
+        event->motion.yrel += yrel;
+    }
+
+    return true;
+}
+
 void sdl2_poll_events(struct sdl2_console *scon) {
 
     SDL_Event ev1, *ev = &ev1;
@@ -883,7 +915,7 @@ void sdl2_poll_events(struct sdl2_console *scon) {
     
     }
 
-    while (SDL_PollEvent(ev)) {
+    while (sdl2_poll_latest_event(ev)) {
 
 #if defined(CONFIG_OPENGL) && defined(__linux__)
         /* A preview consome somente eventos associados à sua própria janela. */
@@ -967,7 +999,7 @@ void sdl2_poll_events(struct sdl2_console *scon) {
             scon->idle_counter++;
             if (scon->idle_counter >= SDL2_MAX_IDLE_COUNT) {
                 
-                scon->dcl.update_interval = GUI_REFRESH_INTERVAL_DEFAULT;
+                scon->dcl.update_interval = SDL2_REFRESH_INTERVAL_VISIBLE;
             
             }
         
@@ -1229,6 +1261,7 @@ static void sdl2_display_init(DisplayState *ds, DisplayOptions *o) {
         
         }
         
+        sdl2_console[i].dcl.update_interval = SDL2_REFRESH_INTERVAL_VISIBLE;
         register_displaychangelistener(&sdl2_console[i].dcl);
 
 #if defined(SDL_VIDEO_DRIVER_WINDOWS) || defined(SDL_VIDEO_DRIVER_X11)
