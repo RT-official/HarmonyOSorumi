@@ -547,6 +547,7 @@ typedef struct Sdl2LinuxPreview {
     bool booting;
     Uint32 boot_last_draw;
     SDL_Surface *boot_pixels;
+    egl_fb boot_fb;
     bool source_window_hidden;
     bool pressed;
     bool auto_unlock_enabled;
@@ -595,7 +596,7 @@ static void sdl2_linux_preview_boot(void) {
     SDL_Surface *image = preview->boot_pixels;
     int width, height;
     GLfloat clear[4];
-    GLint framebuffer, box[4];
+    GLint framebuffer, read_framebuffer, box[4];
     GLboolean scissor;
     GLboolean mask[4];
 
@@ -610,6 +611,7 @@ static void sdl2_linux_preview_boot(void) {
     SDL_GL_GetDrawableSize(scon->real_window, &width, &height);
     SDL_Rect content = sdl2_linux_preview_content_rect(width, height);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_framebuffer);
     glGetIntegerv(GL_SCISSOR_BOX, box);
     glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
     glGetBooleanv(GL_COLOR_WRITEMASK, mask);
@@ -619,26 +621,28 @@ static void sdl2_linux_preview_boot(void) {
     glDisable(GL_SCISSOR_TEST);
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
-    glEnable(GL_SCISSOR_TEST);
-    for (int row = 0; row < image->h; row++) {
-        uint32_t *pixels = (uint32_t *)((uint8_t *)image->pixels + row * image->pitch);
-        for (int col = 0; col < image->w;) {
-            uint32_t color = pixels[col];
-            int end = col + 1;
-            while (end < image->w && pixels[end] == color) end++;
-            if (color & 0x00ffffff) {
-                int left = content.x + col * content.w / image->w;
-                int right = content.x + end * content.w / image->w;
-                int top = content.y + row * content.h / image->h;
-                int bottom = content.y + (row + 1) * content.h / image->h;
-                glScissor(left, height - bottom, MAX(1, right - left), MAX(1, bottom - top));
-                glClearColor(((color >> 16) & 255) / 255.0f,
-                             ((color >> 8) & 255) / 255.0f, (color & 255) / 255.0f, 1);
-                glClear(GL_COLOR_BUFFER_BIT);
-            }
-            col = end;
-        }
+    if (!preview->boot_fb.framebuffer) {
+        GLint texture, alignment, row_length;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+        glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_length);
+        egl_fb_setup_new_tex(&preview->boot_fb, image->w, image->h);
+        glBindTexture(GL_TEXTURE_2D, preview->boot_fb.texture);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, image->pitch / 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, image->w, image->h,
+                        GL_BGRA, GL_UNSIGNED_BYTE, image->pixels);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
+        glBindTexture(GL_TEXTURE_2D, texture);
     }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, preview->boot_fb.framebuffer);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glBlitFramebuffer(0, 0, image->w, image->h,
+                      content.x, height - content.y,
+                      content.x + content.w, height - content.y - content.h,
+                      GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    glEnable(GL_SCISSOR_TEST);
     int phase = SDL_GetTicks() / 80 % 12;
     int radius = MAX(5, content.w / 40);
     for (int i = 0; i < 12; i++) {
@@ -656,6 +660,7 @@ static void sdl2_linux_preview_boot(void) {
     glColorMask(mask[0], mask[1], mask[2], mask[3]);
     glClearColor(clear[0], clear[1], clear[2], clear[3]);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, read_framebuffer);
     SDL_GL_MakeCurrent(scon->real_window, NULL);
 }
 
@@ -904,6 +909,15 @@ static void sdl2_linux_preview_readback( struct sdl2_console *scon ) {
 
     preview->console = scon;
     preview->booting = false;
+    /* scanout_flush holds the owning GL context here. */
+    if (preview->boot_fb.framebuffer) {
+        GLint draw, read;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+        egl_fb_destroy(&preview->boot_fb);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+    }
     if (preview->boot_pixels) {
         SDL_FreeSurface(preview->boot_pixels);
         preview->boot_pixels = NULL;
