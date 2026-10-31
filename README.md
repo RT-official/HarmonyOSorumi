@@ -217,4 +217,4 @@ The project still has a few limitations that I am working to resolve:
 - Need to make it compatible with macOS
 - Look for bugs (we probably have a lot of them)
 
-![Logo](research_ida_idbs/wpp/wallpaperdefault.jpeg)
+![Logo](assets/wpp/wallpaperdefault.jpeg)

@@ -793,7 +793,19 @@ static bool sdl2_linux_preview_show( SDL_Window *source_window, int width, int h
     if (g_getenv("TELEPORT_BOOT_SPLASH")) {
         SDL_Surface *image = SDL_LoadBMP(g_getenv("TELEPORT_BOOT_SPLASH"));
         if (image) {
-            preview->boot_pixels = SDL_ConvertSurfaceFormat(image, SDL_PIXELFORMAT_ARGB8888, 0);
+            /* Bound the startup raster work independently of source resolution. */
+            int raster_width = MIN(image->w, 360);
+            int raster_height = MAX(1, (int)((int64_t)image->h * raster_width / image->w));
+            SDL_Surface *raster = SDL_CreateRGBSurfaceWithFormat(0,
+                raster_width, raster_height, 32, SDL_PIXELFORMAT_ARGB8888);
+            if (raster) {
+                SDL_SetSurfaceBlendMode(image, SDL_BLENDMODE_NONE);
+                if (SDL_BlitScaled(image, NULL, raster, NULL) == 0) {
+                    preview->boot_pixels = raster;
+                } else {
+                    SDL_FreeSurface(raster);
+                }
+            }
             SDL_FreeSurface(image);
         }
     }

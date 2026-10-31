@@ -57,9 +57,9 @@ class ProjectPaths:
 
     @property
     def wallpaper_assets(self) -> Path:
-        """Localiza os wallpapers preparados a partir dos arquivos da pesquisa."""
+        """Localiza os wallpapers distribuídos com o projeto."""
 
-        return self.root / "research_ida_idbs" / "wpp"
+        return self.root / "assets" / "wpp"
 
     @property
     def wallpaper_runtime(self) -> Path:
