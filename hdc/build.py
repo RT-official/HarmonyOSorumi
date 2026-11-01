@@ -76,6 +76,9 @@ class HdcBuildError(RuntimeError):
 
 def run(command: list[str], cwd: Path | None = None) -> None:
 
+    jobs = os.environ.get("KURUMI_BUILD_JOBS")
+    if jobs is not None and (not jobs.isascii() or not jobs.isdigit() or int(jobs) < 1):
+        raise HdcBuildError("KURUMI_BUILD_JOBS must be a positive integer")
     print("+", subprocess.list2cmdline(command), flush=True)
     subprocess.run(command, cwd=cwd, check=True)
 
@@ -248,13 +251,13 @@ def build_linux() -> Path:
         (
 
             "./Configure no-shared linux-generic64 && make",
-            './Configure no-shared no-tests linux-generic64 && make -j"$(nproc)" build_libs',
+            './Configure no-shared no-tests linux-generic64 && make -j"${KURUMI_BUILD_JOBS:-$(nproc)}" build_libs',
 
         ),
         (
 
             "cmake . && make",
-            'cmake . && make -j"$(nproc)" uv_a && '
+            'cmake . && make -j"${KURUMI_BUILD_JOBS:-$(nproc)}" uv_a && '
             "gcc -Isrc -Iinclude -c src/unix/log_unix.c src/unix/trace_unix.c && "
             "ar rcs libuv.a log_unix.o trace_unix.o",
 
@@ -394,7 +397,8 @@ def build_windows(install_system: bool) -> Path:
         "mingw-w64-x86_64-lz4 make"
 
     )
-    run([str(bash), "-lc", f"pacman -S --needed --noconfirm {packages}"])
+    if os.environ.get("KURUMI_BUILD_DEPENDENCIES_READY") != "1":
+        run([str(bash), "-lc", f"pacman -S --needed --noconfirm {packages}"])
     hdc = msys_path(bash, SOURCE_ROOT / "developtools" / "hdc")
     generated = msys_path(bash, generate_protocol_hash().parent)
     securec = msys_path(bash, SOURCE_ROOT / "third_party" / "bounds_checking_function")
@@ -413,11 +417,12 @@ set -e
 export PATH=/mingw64/bin:$PATH
 cd {shlex.quote(build_directory)}
 rm -f ./*.o hdc.exe
-gcc -O2 -I{securec}/include -c {securec}/src/*.c
+gcc -O2 -I{shlex.quote(securec + '/include')} -c {shlex.quote(securec)}/src/*.c
+mapfile -d '' sources < <(find {shlex.quote(hdc + '/src/common')} {shlex.quote(hdc + '/src/host')} \\( -name '*.cpp' -o -name '*.c' \\) -print0)
 g++ -std=c++17 -O2 {flags} \
-  -I{hdc}/src -I{hdc}/src/common -I{hdc}/src/host -I{generated} -I{securec}/include \
+  -I{shlex.quote(hdc + '/src')} -I{shlex.quote(hdc + '/src/common')} -I{shlex.quote(hdc + '/src/host')} -I{shlex.quote(generated)} -I{shlex.quote(securec + '/include')} \
   -I/mingw64/include -I/mingw64/include/libusb-1.0 \
-  $(find {hdc}/src/common {hdc}/src/host \\( -name '*.cpp' -o -name '*.c' \\)) ./*.o \
+  "${{sources[@]}}" ./*.o \
   -o hdc.exe -lusb-1.0 -luv -llz4 -lcrypto -lsetupapi -lws2_32 -liphlpapi \
   -luserenv -lpsapi -ldbghelp -lshlwapi -lpthread
 ./hdc.exe -v

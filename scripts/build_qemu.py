@@ -31,6 +31,9 @@ def main() -> int:
 
     try:
         target = qemu_target()
+        jobs = os.environ.get("KURUMI_BUILD_JOBS", str(os.cpu_count() or 1))
+        if not jobs.isascii() or not jobs.isdigit() or int(jobs) < 1:
+            raise RuntimeError("KURUMI_BUILD_JOBS must be a positive integer")
     except RuntimeError as error:
         return fail(str(error))
 
@@ -43,22 +46,20 @@ def main() -> int:
 
     try:
         subprocess.run(
-            [ninja, target],
+            [ninja, "-j", jobs, target, "qemu-img.exe" if os.name == "nt" else "qemu-img"],
             cwd=BUILD_PATH,
             check=True,
         )
     except (OSError, subprocess.CalledProcessError) as error:
         return fail(str(error))
 
-    binary = BUILD_PATH / target
-
-    if not binary.is_file():
-        return fail(f"build completed without creating {binary}")
-
-    if os.name != "nt" and not os.access(binary, os.X_OK):
-        return fail(f"QEMU binary is not executable: {binary}")
-
-    print(f"[OK] QEMU binary built at {binary}")
+    for name in (target, "qemu-img.exe" if os.name == "nt" else "qemu-img"):
+        binary = BUILD_PATH / name
+        if not binary.is_file():
+            return fail(f"build completed without creating {binary}")
+        if os.name != "nt" and not os.access(binary, os.X_OK):
+            return fail(f"QEMU binary is not executable: {binary}")
+        print(f"[OK] QEMU binary built at {binary}")
 
     return 0
 

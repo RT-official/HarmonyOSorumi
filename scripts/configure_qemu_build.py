@@ -27,7 +27,7 @@ CONFIGURE_ARGUMENTS = (
     "--enable-slirp",
     "--disable-gtk",
     "--disable-docs",
-    "--disable-tools",
+    "--enable-tools",
     "--disable-werror",
 
 )
@@ -120,13 +120,20 @@ def main() -> int:
         return 1
 
     build_file = BUILD_PATH / "build.ninja"
-    if build_file.is_file():
+    signature = BUILD_PATH / "kurumi-configure.json"
+    expected = list(CONFIGURE_ARGUMENTS)
+    try:
+        previous = json.loads(signature.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = None
+    if build_file.is_file() and previous == expected:
         print(f"[OK] QEMU build is already configured at {BUILD_PATH}")
         return 0
 
     BUILD_PATH.mkdir(parents=True, exist_ok=True)
 
     try:
+        signature.unlink(missing_ok=True)
         command = configure_command()
         subprocess.run(command, cwd=BUILD_PATH, check=True)
     except (FileNotFoundError, OSError, subprocess.CalledProcessError) as error:
@@ -134,6 +141,10 @@ def main() -> int:
 
     if not build_file.is_file():
         return fail("configure completed without creating build.ninja")
+    try:
+        signature.write_text(json.dumps(expected), encoding="utf-8")
+    except OSError as error:
+        return fail(f"cannot save QEMU configuration signature: {error}")
 
     print(f"[OK] QEMU build configured at {BUILD_PATH}")
 

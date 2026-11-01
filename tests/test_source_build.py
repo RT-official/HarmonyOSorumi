@@ -1,0 +1,92 @@
+from __future__ import annotations
+
+import importlib.util
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_builder(name: str, relative: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / relative)
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.pop(0)
+    return module
+
+
+class BuildTests(unittest.TestCase):
+    def test_qemu_builds_both_executables_with_the_requested_jobs(self):
+        builder = load_builder("kurumi_qemu_builder", "scripts/build_qemu.py")
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ("qemu-system-x86_64", "qemu-img"):
+                executable = Path(directory) / name
+                executable.touch()
+                executable.chmod(0o755)
+            with patch.object(builder, "BUILD_PATH", Path(directory)), patch.object(
+                builder, "configure_qemu_build", return_value=0
+            ), patch.object(builder.shutil, "which", return_value="/usr/bin/ninja"), patch.object(
+                builder.subprocess, "run"
+            ) as run, patch.dict(os.environ, {"KURUMI_BUILD_JOBS": "2"}):
+                self.assertEqual(builder.main(), 0)
+                self.assertEqual(run.call_args.args[0], [
+                    "/usr/bin/ninja", "-j", "2", "qemu-system-x86_64", "qemu-img",
+                ])
+
+    def test_qemu_rejects_invalid_jobs_before_configuring(self):
+        builder = load_builder("kurumi_invalid_builder", "scripts/build_qemu.py")
+        with patch.dict(os.environ, {"KURUMI_BUILD_JOBS": "0"}), patch.object(
+            builder, "configure_qemu_build"
+        ) as configure:
+            self.assertEqual(builder.main(), 1)
+            configure.assert_not_called()
+
+    def test_hdc_rejects_invalid_jobs_before_running_commands(self):
+        builder = load_builder("kurumi_hdc_builder", "hdc/build.py")
+        with patch.dict(os.environ, {"KURUMI_BUILD_JOBS": "bad"}), patch.object(
+            builder.subprocess, "run"
+        ) as run:
+            with self.assertRaises(builder.HdcBuildError):
+                builder.run(["make"])
+            run.assert_not_called()
+
+
+class ConfigureTests(unittest.TestCase):
+    def test_reconfigures_old_build_and_reuses_matching_signature(self):
+        import json
+        module = load_builder("kurumi_configure_test", "scripts/configure_qemu_build.py")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            configure = root / "configure"
+            configure.touch()
+            build = root / "build"
+            build.mkdir()
+            (build / "build.ninja").touch()
+            signature = build / "kurumi-configure.json"
+            def configure_run(*args, **kwargs):
+                (build / "build.ninja").touch()
+            with patch.object(module, "CONFIGURE_PATH", configure), patch.object(
+                module, "BUILD_PATH", build
+            ), patch.object(module, "validate_applied_overlay"), patch.object(
+                module, "validate_build_dependencies", return_value=0
+            ), patch.object(module.subprocess, "run", side_effect=configure_run) as run:
+                self.assertEqual(module.main(), 0)
+                run.assert_called_once()
+                self.assertIn("--enable-tools", json.loads(signature.read_text()))
+                run.reset_mock()
+                self.assertEqual(module.main(), 0)
+                run.assert_not_called()
+                signature.write_text('["--disable-tools"]')
+                self.assertEqual(module.main(), 0)
+                run.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
