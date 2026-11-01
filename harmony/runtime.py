@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import ctypes
+import importlib.util
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -479,6 +481,33 @@ def wait_for_bootstrap_process(paths: ProjectPaths, state: RuntimeState, timeout
     return updated
 
 
+def start_device_toolbar(paths: ProjectPaths, state: RuntimeState) -> None:
+    """Abre os controles opcionais do device em hosts Linux com X11."""
+
+    if (
+        not sys.platform.startswith("linux")
+        or not os.environ.get("DISPLAY")
+        or not shutil.which("wmctrl")
+        or importlib.util.find_spec("imgui_bundle") is None
+    ):
+        return
+
+    try:
+        with (paths.logs / "device-toolbar.log").open("ab") as output:
+            subprocess.Popen(
+                [sys.executable, "-m", "gui.device_toolbar", "--pid", str(state.pid),
+                 "--port", str(state.hdc_port)],
+                cwd=paths.root,
+                stdin=subprocess.DEVNULL,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                close_fds=True,
+            )
+    except OSError as error:
+        print(f"[!] Unable to start optional device controls: {error}", file=sys.stderr)
+
+
 def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, options: MachineOptions, hdc_port: int = HDC_HOST_PORT,) -> RuntimeState:
     """Inicia uma instância gerenciada e persiste os dados para outros comandos."""
 
@@ -556,6 +585,7 @@ def start_qemu(paths: ProjectPaths, config_path: Path, images: DeviceImages, opt
 
         raise RuntimePreparationError(f"[X] QEMU exited during startup with code {exit_code} see {paths.qemu_console_log}")
 
+    start_device_toolbar(paths, state)
     return state
 
 
