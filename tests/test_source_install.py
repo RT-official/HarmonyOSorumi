@@ -1,0 +1,168 @@
+from __future__ import annotations
+
+import ast
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class InstallerTests(unittest.TestCase):
+    def run_installer(self, *arguments: str, piped: bool = False):
+        if piped:
+            return subprocess.run(
+                ["bash", "-s", "--", *arguments], input=(ROOT / "install.sh").read_text(),
+                text=True, capture_output=True,
+            )
+        return subprocess.run(
+            ["bash", str(ROOT / "install.sh"), *arguments],
+            text=True, capture_output=True,
+        )
+
+    def test_bash_syntax(self):
+        subprocess.run(["bash", "-n", str(ROOT / "install.sh")], check=True)
+
+    def test_help_does_not_install(self):
+        result = self.run_installer("--help")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("--dry-run", result.stdout)
+
+    def test_dry_run_preserves_destination(self):
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / "kurumi"
+            result = self.run_installer("--dry-run", "--prefix", str(destination), "--jobs", "2")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Build jobs: 2", result.stdout)
+            self.assertFalse(destination.exists())
+
+    def test_piped_dry_run(self):
+        result = self.run_installer("--dry-run", "--jobs", "1", piped=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No Huawei SDK", result.stdout)
+
+    def test_invalid_arguments(self):
+        for arguments in (
+            ("--unknown",), ("--jobs",), ("--ref", "--dry-run"),
+            ("--jobs", "0"), ("--jobs", "-1"), ("--jobs", "1;touch /tmp/bad"),
+            ("--prefix", "/"), ("--prefix", "relative"),
+            ("--prefix", "/tmp/kurumi with spaces"), ("--prefix", "/tmp/kurumi:build"),
+            ("--prefix", "/tmp/line\nbreak"), ("--ref", "../main"),
+            ("--ref", "-main"),
+        ):
+            with self.subTest(arguments=arguments):
+                result = self.run_installer(*arguments, "--dry-run")
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_embedded_python_syntax(self):
+        script = (ROOT / "install.sh").read_text()
+        for block in script.split("<<'PY'\n")[1:]:
+            ast.parse(block.split("\nPY\n", 1)[0])
+
+
+    def test_install_and_repeat_without_network_or_compilation(self):
+        import shutil
+        import textwrap
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            repository = base / "fixture"
+            repository.mkdir()
+            required = (
+                "harmony_gui.py", "requirements-gui.txt", "scripts/setup_qemu_worktree.py",
+                "scripts/build_qemu.py", "hdc/build.py", "assets/browser/KurumiBrowser.hap",
+            )
+            for relative in required:
+                path = repository / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture\n")
+            git = shutil.which("git")
+            subprocess.run([git, "init", "-q", str(repository)], check=True)
+            subprocess.run([git, "-C", str(repository), "add", "."], check=True)
+            subprocess.run([
+                git, "-C", str(repository), "-c", "user.name=Test", "-c",
+                "user.email=test@example.invalid", "commit", "-qm", "fixture",
+            ], check=True)
+            subprocess.run([git, "-C", str(repository), "branch", "-M", "main"], check=True)
+            tools = base / "tools"
+            tools.mkdir()
+            scripts = {
+                "id": "#!/bin/sh\necho 1000\n",
+                "dpkg-query": "#!/bin/sh\nprintf 'install ok installed'\n",
+                "git": (
+                    "#!/usr/bin/python3\nimport os,sys\n"
+                    "args=sys.argv[1:]\n"
+                    f"args=[{str(repository)!r} if x=='https://github.com/keowu/HarmonyOS.git' else x for x in args]\n"
+                    "if 'get-url' in args:\n print('https://github.com/keowu/HarmonyOS.git'); sys.exit(0)\n"
+                    f"os.execv({git!r},[{git!r},*args])\n"
+                ),
+            }
+            python_stub = textwrap.dedent("""\
+                import os
+                from pathlib import Path
+                import sys
+                args = sys.argv[1:]
+                if args[:2] == ["-m", "venv"]:
+                    target = Path(args[2]) / "bin/python"
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(Path(__file__).read_text())
+                    target.chmod(0o755)
+                elif args[:2] == ["-m", "pip"]:
+                    pass
+                elif args and args[0] in ("scripts/setup_qemu_worktree.py", "scripts/build_qemu.py", "hdc/build.py"):
+                    for name in ("workspace/qemu-7.1/build/qemu-system-x86_64",
+                                 "workspace/qemu-7.1/build/qemu-img", "hdc/bin/linux/hdc"):
+                        path = Path(name)
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text("#!/bin/sh\\necho fixture-version\\n")
+                        path.chmod(0o755)
+                elif args and args[0] == "-c":
+                    pass
+                else:
+                    os.execv(REAL_PYTHON, [REAL_PYTHON, *args])
+                """).replace("REAL_PYTHON", repr(sys.executable))
+            scripts["python3"] = "#!/usr/bin/python3\n" + python_stub
+            for name, content in scripts.items():
+                path = tools / name
+                path.write_text(content)
+                path.chmod(0o755)
+            prefix = base / "install"
+            environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
+                               XDG_DATA_HOME=str(base / "share"),
+                               XDG_BIN_HOME=str(base / "bin"))
+            command = ["bash", str(ROOT / "install.sh"), "--prefix", str(prefix), "--jobs", "1"]
+            for _ in range(2):
+                result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if _ == 1:
+                    self.assertIn("without rebuilding", result.stdout)
+                marker = prefix / "data/runtime/instance-marker"
+                if marker.exists():
+                    self.assertEqual(marker.read_text(), "preserved")
+                marker.write_text("preserved")
+            self.assertTrue((prefix / "current/runtime").is_symlink())
+            self.assertTrue((base / "bin/kurumi").is_symlink())
+            self.assertTrue((base / "share/applications/kurumi.desktop").is_file())
+            self.assertEqual(len(list((prefix / "versions").iterdir())), 1)
+            complete = prefix / "current/.kurumi-build-complete"
+            complete.unlink()
+            interpreter = prefix / "current/.venv/bin/python"
+            original_interpreter = interpreter.read_bytes()
+            result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Refusing to rebuild an active version", result.stdout + result.stderr)
+            self.assertEqual(interpreter.read_bytes(), original_interpreter)
+            complete.write_text((prefix / "current").resolve().name)
+            (prefix / "current/harmony_gui.py").write_text("user changes\n")
+            result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("local changes", result.stdout + result.stderr)
+            self.assertEqual(marker.read_text(), "preserved")
+
+
+
+if __name__ == "__main__":
+    unittest.main()
