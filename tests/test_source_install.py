@@ -62,6 +62,38 @@ class InstallerTests(unittest.TestCase):
         for block in script.split("<<'PY'\n")[1:]:
             ast.parse(block.split("\nPY\n", 1)[0])
 
+    def test_package_detection_respects_architecture_and_status(self):
+        definitions = (ROOT / "install.sh").read_text().rsplit('main "$@"', 1)[0]
+        cases = (
+            ("amd64 install ok installed\ni386 install ok installed\n", 0, True),
+            ("i386 install ok installed\namd64 install ok installed\n", 0, True),
+            ("all install ok installed\n", 0, True),
+            ("amd64 install ok installed\n", 0, True),
+            ("i386 install ok installed\n", 0, False),
+            ("amd64 deinstall ok config-files\ni386 install ok installed\n", 0, False),
+            ("amd64 install ok unpacked\n", 0, False),
+            ("", 1, False),
+            ("amd64 install ok installed\n", 1, False),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            query = Path(directory) / "dpkg-query"
+            query.write_text(
+                '#!/bin/sh\nprintf "%s" "$KURUMI_TEST_DPKG_OUTPUT"\n'
+                'exit "$KURUMI_TEST_DPKG_STATUS"\n'
+            )
+            query.chmod(0o755)
+            for output, status, expected in cases:
+                with self.subTest(output=output, status=status):
+                    environment = dict(
+                        os.environ, PATH=directory + os.pathsep + os.environ["PATH"],
+                        KURUMI_TEST_DPKG_OUTPUT=output, KURUMI_TEST_DPKG_STATUS=str(status),
+                    )
+                    result = subprocess.run(
+                        ["bash"], input=definitions + "\npackage_installed fixture\n",
+                        env=environment, text=True, capture_output=True,
+                    )
+                    self.assertEqual(result.returncode == 0, expected, result.stderr)
+
 
     def test_install_and_repeat_without_network_or_compilation(self):
         import shutil
@@ -90,8 +122,9 @@ class InstallerTests(unittest.TestCase):
             tools = base / "tools"
             tools.mkdir()
             scripts = {
+                "psutil.py": "def process_iter(*args, **kwargs):\n    return []\n",
                 "id": "#!/bin/sh\necho 1000\n",
-                "dpkg-query": "#!/bin/sh\nprintf 'install ok installed'\n",
+                "dpkg-query": "#!/bin/sh\nprintf 'amd64 install ok installed\\ni386 install ok installed\\n'\n",
                 "git": (
                     "#!/usr/bin/python3\nimport os,sys\n"
                     "args=sys.argv[1:]\n"
@@ -131,6 +164,7 @@ class InstallerTests(unittest.TestCase):
                 path.chmod(0o755)
             prefix = base / "install"
             environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
+                               PYTHONPATH=str(tools),
                                XDG_DATA_HOME=str(base / "share"),
                                XDG_BIN_HOME=str(base / "bin"))
             command = ["bash", str(ROOT / "install.sh"), "--prefix", str(prefix), "--jobs", "1"]

@@ -2,6 +2,17 @@
 set -Eeuo pipefail
 
 fail() { printf '[X] %s\n' "$*" >&2; exit 1; }
+package_installed() {
+    local statuses status
+    statuses=$(dpkg-query -W -f='${Architecture} ${Status}\n' "$1" 2>/dev/null) || return 1
+    while IFS= read -r status; do
+        case "$status" in
+            "amd64 install ok installed"|"all install ok installed") return 0 ;;
+        esac
+    done <<< "$statuses"
+    return 1
+}
+
 usage() {
     cat <<'HELP'
 Usage: install.sh [--prefix PATH] [--ref TAG_OR_COMMIT] [--jobs N]
@@ -75,7 +86,7 @@ main() {
     )
     local missing=() package
     for package in "${packages[@]}"; do
-        [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true) == "install ok installed" ]] || missing+=("$package")
+        package_installed "$package" || missing+=("$package")
     done
     if (("${#missing[@]}")); then
         printf 'Missing packages: %s\n' "${missing[*]}"
