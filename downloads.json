@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "id": "harmonyos-5.1.0-18-x86",
+      "name": "Huawei_Phone",
+      "display_name": "HarmonyOS 5.1.0(18)",
+      "version": "5.1.0",
+      "api": 18,
+      "architecture": "x86_64",
+      "device": "phone",
+      "revision": 1,
+      "available": true,
+      "release": {
+        "repository": "keowu/HarmonyOS",
+        "tag": "images-harmonyos-5.1.0-api18-phone-x86_64-r1",
+        "url": "https://github.com/keowu/HarmonyOS/releases/tag/images-harmonyos-5.1.0-api18-phone-x86_64-r1"
+      },
+      "manifest_url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.1.0-api18-phone-x86_64-r1/manifest.json",
+      "checksums": {
+        "parts_url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.1.0-api18-phone-x86_64-r1/SHA256SUMS",
+        "archive_url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.1.0-api18-phone-x86_64-r1/ARCHIVE_SHA256SUMS"
+      },
+      "package": {
+        "name": "harmonyos-5.1.0-api18-phone-x86_64-r1.zip",
+        "format": "zip",
+        "assembly": "concat",
+        "size": 3268420590,
+        "sha256": "03326d42f00c546585b686a83f31fa94afaef56dd0bad3e4529ccc25cf2c84c0",
+        "unpacked_size": 9034131816
+      },
+      "parts": [
+        {
+          "order": 1,
+          "name": "harmonyos-5.1.0-api18-phone-x86_64-r1.zip.part001",
+          "size": 1073741824,
+          "sha256": "dcdcdaded5954875a89251de1f87f4bfe59212e4d578772c6192834157c9217a",
+          "url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.1.0-api18-phone-x86_64-r1/harmonyos-5.1.0-api18-phone-x86_64-r1.zip.part001"
+        },
+        {
+          "order": 2,
+          "name": "harmonyos-5.1.0-api18-phone-x86_64-r1.zip.part002",
+          "size": 1073741824,
+          "sha256": "e682524ddf1a75358c70fe4a9d9e28fcd0026cfbeec199eca8a767d41777ecde",
+          "url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.1.0-api18-phone-x86_64-r1/harmonyos-5.1.0-api18-phone-x86_64-r1.zip.part002"
+        },
+        {
+          "order": 3,
+          "name": "harmonyos-5.1.0-api18-phone-x86_64-r1.zip.part003",
+          "size": 1073741824,
+          "sha256": "932616d61822163bff6a832ea54e3045932b04b06c12f1c6608263535de368bf",
+          "url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.1.0-api18-phone-x86_64-r1/harmonyos-5.1.0-api18-phone-x86_64-r1.zip.part003"
+        },
+        {
+          "order": 4,
+          "name": "harmonyos-5.1.0-api18-phone-x86_64-r1.zip.part004",
+          "size": 47195118,
+          "sha256": "4b107f780820dbf903e5c9c38e6d819ffd0f3660e88dc9cceb8b4d46161adedc",
+          "url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.1.0-api18-phone-x86_64-r1/harmonyos-5.1.0-api18-phone-x86_64-r1.zip.part004"
+        }
+      ],
+      "layout": {
+        "kernel": "phone_all_x86/bzImage",
+        "source_ramdisk": "phone_all_x86/ramdisk.img",
+        "system": "phone_all_x86/system.img",
+        "vendor": "phone_all_x86/vendor.img",
+        "sys_prod": "phone_all_x86/sys_prod.img",
+        "userdata": "phone_all_x86/userdata.img"
+      },
+      "notes": [
+        "The package contains the source ramdisk; runtime ramdisk preparation is required before boot.",
+        "The original archive includes phone_all_x86/system.img.clean.bak; it is not an instance backing image."
+      ]
+    },
+    {
+      "id": "harmonyos-5.0.5-17-arm64",
+      "name": "Huawei_Phone",
+      "display_name": "HarmonyOS 5.0.5(17)",
+      "version": "5.0.5",
+      "api": 17,
+      "architecture": "arm64",
+      "device": "phone",
+      "revision": 1,
+      "guest_version": "HarmonyOS 5.0.1.120(SP3)",
+      "build_version": "5.0.1.120",
+      "available": true,
+      "compatibility": {
+        "status": "unvalidated",
+        "boot_supported": false,
+        "reason": "ARM64 boot support is not implemented in the current emulator."
+      },
+      "release": {
+        "repository": "keowu/HarmonyOS",
+        "tag": "images-harmonyos-5.0.5-api17-phone-arm64-r1",
+        "url": "https://github.com/keowu/HarmonyOS/releases/tag/images-harmonyos-5.0.5-api17-phone-arm64-r1"
+      },
+      "manifest_url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.0.5-api17-phone-arm64-r1/manifest.json",
+      "checksums": {
+        "parts_url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.0.5-api17-phone-arm64-r1/SHA256SUMS",
+        "archive_url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.0.5-api17-phone-arm64-r1/ARCHIVE_SHA256SUMS"
+      },
+      "package": {
+        "name": "harmonyos-5.0.5-api17-phone-arm64-r1.zip",
+        "format": "zip",
+        "assembly": "concat",
+        "size": 2449236013,
+        "sha256": "86bd2ccfde48f4fa704859a887ac2c602dc32ca22f181d4cb87be3f3be5bfb7a",
+        "unpacked_size": 6441964696
+      },
+      "parts": [
+        {
+          "order": 1,
+          "name": "harmonyos-5.0.5-api17-phone-arm64-r1.zip.part001",
+          "size": 1073741824,
+          "sha256": "62a5a9080dc69300c9ff1d2af5209abaa12147a5453081bfb8a556435a183a15",
+          "url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.0.5-api17-phone-arm64-r1/harmonyos-5.0.5-api17-phone-arm64-r1.zip.part001"
+        },
+        {
+          "order": 2,
+          "name": "harmonyos-5.0.5-api17-phone-arm64-r1.zip.part002",
+          "size": 1073741824,
+          "sha256": "8824ffe4308527f49c2b00704a23079fdbaad156b6f3ff8ec844ce40137005c6",
+          "url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.0.5-api17-phone-arm64-r1/harmonyos-5.0.5-api17-phone-arm64-r1.zip.part002"
+        },
+        {
+          "order": 3,
+          "name": "harmonyos-5.0.5-api17-phone-arm64-r1.zip.part003",
+          "size": 301752365,
+          "sha256": "652e48ea8ad0628c1436e59894ffd22021137c7102a91e6aee3eec46bde32cef",
+          "url": "https://github.com/keowu/HarmonyOS/releases/download/images-harmonyos-5.0.5-api17-phone-arm64-r1/harmonyos-5.0.5-api17-phone-arm64-r1.zip.part003"
+        }
+      ],
+      "layout": {
+        "kernel": "Image",
+        "source_ramdisk": "ramdisk.img",
+        "system": "system.img",
+        "vendor": "vendor.img",
+        "sys_prod": "sys_prod.img",
+        "userdata": "userdata.img"
+      },
+      "notes": [
+        "The package platform version is 5.0.5/API 17; its internal guest build is HarmonyOS 5.0.1.120(SP3).",
+        "The kernel Image header confirms AArch64; info.json uses the generic ABI arm.",
+        "This image is available as research material, not as a supported boot target.",
+        "The archive contains the source ramdisk; runtime preparation and ARM64 emulator support are separate work.",
+        "Vendor signatures have not been verified."
+      ]
+    }
+  ]
+}
