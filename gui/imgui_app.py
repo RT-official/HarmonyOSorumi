@@ -11,7 +11,6 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlsplit
 
 from imgui_bundle import ImVec2, ImVec4, hello_imgui, icons_fontawesome_4 as fa, imgui, immapp
 from imgui_bundle import portable_file_dialogs as pfd
@@ -23,7 +22,9 @@ from gui.crash_analyzer import CrashArtifact, CrashReport, CrashSnapshot
 from gui.filesystem_explorer import FileSystemEntry, FileSystemProvider, FileSystemSnapshot
 from gui.harmony_logs import HarmonyLogEvent, HarmonyLogSnapshot
 from gui.http_proxy import HttpFlow, HttpProxyProvider, HttpProxySnapshot
-from gui.image_library import CATALOG, create_instance_disks, local_package_paths, validate_local_package
+from gui.image_catalog import load_catalog
+from gui.image_library import create_instance_disks, validate_image_files
+from gui.image_downloads import ACTIVE_DOWNLOAD_STATES
 from gui.input_recording import InputEvent, RecordingSnapshot
 from gui.imgui_theme import apply_theme, palette
 from gui.kernel_events import KernelEventSnapshot
@@ -36,7 +37,7 @@ from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWo
 from gui.research_tools import RESEARCH_TOOL_BY_KEY, RESEARCH_TOOLS, ResearchToolSpec
 from gui.screen_recording import ScreenRecordingSnapshot
 from gui.snapshots import SnapshotEntry
-from gui.store import DownloadRecord, GuiStore, ImageRecord, InstanceRecord, instance_identifier
+from gui.store import GuiStore, InstanceRecord, instance_identifier
 from gui.system_properties import SystemProperty, SystemPropertySnapshot
 from harmony.config import load_device_images, write_device_config
 from harmony.device import DeviceImages
@@ -172,7 +173,6 @@ class HarmonyEmulatorApp:
         self.modal_pending = False
         self.modal_error = ""
         self.instance_form: dict[str, Any] = {}
-        self.download_form: dict[str, str] = {}
         self.instance_tab = "Identity"
         self.file_dialog: Any = None
         self.file_dialog_target: str | tuple[str, str] | None = None
@@ -333,10 +333,29 @@ class HarmonyEmulatorApp:
 
     def _reload_data(self,) -> None:
 
+        try:
+            self.image_catalog = load_catalog(self.root)
+            self.catalog_error = ""
+        except ValueError as error:
+            self.image_catalog = ()
+            self.catalog_error = str(error)
+
         self.instances = self.store.instances()
         self.activities = self.store.activities()
         self.downloads = self.store.downloads()
-        self.installed_images = self.store.images()
+        catalog_ids = {image.identifier for image in self.image_catalog}
+        self.downloads = [record for record in self.downloads if record.catalog_id in catalog_ids]
+        self.installed_images = [
+            image for image in self.store.images()
+            if all(Path(getattr(image, key)).is_file() for key in
+                   ("kernel", "source_ramdisk", "system", "vendor", "sys_prod", "userdata"))
+        ]
+        self.present_image_ids = {image.id for image in self.installed_images}
+        self.bootable_images = [
+            image for image in self.installed_images
+            if image.id in self.present_image_ids and image.boot_supported
+            and image.runtime_ramdisk and Path(image.runtime_ramdisk).is_file()
+        ]
         self.installed_image_sizes: dict[str, int] = {}
         self.image_sets: list[tuple[InstanceRecord, DeviceImages, int]] = []
         self.image_storage_rows: dict[str, tuple[tuple[str, str], ...]] = {}
@@ -349,13 +368,14 @@ class HarmonyEmulatorApp:
 
                 Path(image.kernel),
                 Path(image.source_ramdisk),
-                Path(image.runtime_ramdisk),
                 Path(image.system),
                 Path(image.vendor),
                 Path(image.sys_prod),
                 Path(image.userdata),
 
             ]
+            if image.runtime_ramdisk:
+                paths.append(Path(image.runtime_ramdisk))
             self.installed_image_sizes[image.id] = self.backend.disk_usage(paths)
             image_paths.extend(paths)
 
@@ -728,7 +748,7 @@ class HarmonyEmulatorApp:
 
         active_downloads = sum(
 
-            download.status in {"Queued", "Downloading"}
+            download.status in ACTIVE_DOWNLOAD_STATES
             for download in self.downloads
 
         )
@@ -1088,7 +1108,11 @@ class HarmonyEmulatorApp:
 
         if self.images_tab == "Available":
 
-            installed = {image.id for image in self.installed_images}
+            installed = self.present_image_ids
+
+            if self.catalog_error:
+                imgui.text_wrapped(self.catalog_error)
+                return
 
             if imgui.begin_table("available-images", 4, TABLE_FLAGS, (0.0, -1.0)):
 
@@ -1098,7 +1122,7 @@ class HarmonyEmulatorApp:
                 imgui.table_setup_column("STATUS", imgui.TableColumnFlags_.width_fixed, 150.0)
                 imgui.table_headers_row()
 
-                for item in CATALOG:
+                for item in self.image_catalog:
 
                     imgui.table_next_row(0, 38.0)
                     imgui.table_next_column(); imgui.align_text_to_frame_padding(); imgui.text(item.name)
@@ -1119,7 +1143,7 @@ class HarmonyEmulatorApp:
 
                     else:
 
-                        imgui.text_colored(palette(self.dark)["muted"], "Coming soon")
+                        imgui.text_colored(palette(self.dark)["muted"], "Unavailable")
 
                 imgui.end_table()
 
@@ -1161,7 +1185,7 @@ class HarmonyEmulatorApp:
 
                 try:
 
-                    validate_local_package(Path(image.directory), Path(image.runtime_ramdisk))
+                    validate_image_files(image)
                     self._toast(f"Verified {image.version}", "success")
 
                 except ValueError as error:
@@ -1200,6 +1224,10 @@ class HarmonyEmulatorApp:
 
                 imgui.end_table()
 
+            if not image.boot_supported:
+                reason = "ARM64 boot is not supported" if image.architecture == "arm64" else "Runtime ramdisk unavailable"
+                imgui.text_colored(palette(self.dark)["muted"], f"Download only | {reason}")
+
             imgui.end_child()
             imgui.pop_id()
 
@@ -1236,7 +1264,7 @@ class HarmonyEmulatorApp:
 
             )
             title = "No downloads"
-            detail = "Download a compatible image archive from a URL you trust."
+            detail = self.catalog_error or "No image transfers"
             available = imgui.get_content_region_avail()
             top = imgui.get_cursor_pos_y()
             imgui.set_cursor_pos_y(top + max(24.0, available.y * 0.34))
@@ -1267,7 +1295,7 @@ class HarmonyEmulatorApp:
             return
 
         clipper = imgui.ListClipper()
-        clipper.begin(len(self.downloads), 117.0)
+        clipper.begin(len(self.downloads), 159.0)
 
         while clipper.step():
 
@@ -1275,11 +1303,11 @@ class HarmonyEmulatorApp:
 
                 record = self.downloads[index]
                 imgui.push_id(record.id)
-                imgui.begin_child("download-card", (0.0, 110.0), imgui.ChildFlags_.borders)
+                imgui.begin_child("download-card", (0.0, 152.0), imgui.ChildFlags_.borders)
                 imgui.text(record.name)
                 imgui.same_line(self._right_x(100.0))
                 self._status_text(record.status)
-                imgui.text_colored(palette(self.dark)["muted"], record.destination)
+                self._download_text(record.destination, palette(self.dark)["muted"])
                 imgui.progress_bar(
 
                     record.progress,
@@ -1291,9 +1319,12 @@ class HarmonyEmulatorApp:
 
                     f"{format_bytes(record.downloaded)} / "
                     f"{format_bytes(record.total) if record.total else 'Unknown'}"
+                    f"  |  {format_bytes(int(record.speed))}/s"
 
                 )
-                imgui.text_colored(
+                self._download_text(
+
+                    detail,
 
                     (
 
@@ -1302,13 +1333,47 @@ class HarmonyEmulatorApp:
                         else palette(self.dark)["muted"]
 
                     ),
-                    detail,
-
                 )
+                if record.catalog_id:
+                    if record.status in ACTIVE_DOWNLOAD_STATES and record.status != "Cancelling":
+                        if self._icon_button(fa.ICON_FA_PAUSE, "Pause", "pause-download"):
+                            self.backend.image_downloader.control(record.id)
+                    elif record.status not in {"Complete", "Cancelling"}:
+                        if self._icon_button(fa.ICON_FA_SYNC, "Resume or retry", "retry-download"):
+                            self._start_image_download(record.catalog_id)
+                    if record.status not in {"Complete", "Cancelled"}:
+                        if record.status != "Cancelling":
+                            imgui.same_line()
+                        if self._icon_button(fa.ICON_FA_TIMES, "Cancel download", "cancel-download",
+                                             disabled=record.status == "Cancelling"):
+                            self._cancel_image_download(record.id)
+                    if record.status in {"Cancelled", "Complete"}:
+                        if record.status == "Cancelled":
+                            imgui.same_line()
+                        if self._icon_button(fa.ICON_FA_TRASH, "Remove from downloads", "remove-download"):
+                            self._remove_image_download(record.id)
                 imgui.end_child()
                 imgui.pop_id()
 
         clipper.end()
+
+    @staticmethod
+    def _download_text(text: str, color: Any,) -> None:
+
+        width = imgui.get_content_region_avail().x
+        display = text
+        if imgui.calc_text_size(text).x > width:
+            low, high = 0, len(text)
+            while low < high:
+                middle = (low + high + 1) // 2
+                if imgui.calc_text_size(text[:middle] + "...").x <= width:
+                    low = middle
+                else:
+                    high = middle - 1
+            display = text[:low] + "..."
+        imgui.text_colored(color, display)
+        if display != text and imgui.is_item_hovered():
+            imgui.set_tooltip(text)
 
     def _render_activity(self,) -> None:
 
@@ -2650,8 +2715,8 @@ class HarmonyEmulatorApp:
             ),
             "image_id": (
 
-                self.installed_images[0].id
-                if instance is None and self.installed_images
+                self.bootable_images[0].id
+                if instance is None and self.bootable_images
                 else "manual"
 
             ),
@@ -2741,10 +2806,10 @@ class HarmonyEmulatorApp:
                 choices = [
 
                     f"{image.version} ({image.architecture})"
-                    for image in self.installed_images
+                    for image in self.bootable_images
 
                 ]
-                identifiers = [image.id for image in self.installed_images]
+                identifiers = [image.id for image in self.bootable_images]
                 choices.append("Import files manually")
                 identifiers.append("manual")
                 selected_identifier = str(self.instance_form.get("image_id", "manual"))
@@ -2940,6 +3005,9 @@ class HarmonyEmulatorApp:
             )
             record: InstanceRecord | None = self.instance_form.get("record")
 
+            if selected_image is not None and not selected_image.boot_supported:
+                raise ValueError("This image is downloaded but has no supported runtime ramdisk")
+
             if selected_image is not None and record is None:
 
                 self.instance_form["version"] = selected_image.version
@@ -3045,7 +3113,7 @@ class HarmonyEmulatorApp:
 
     def _open_download_modal(self,) -> None:
 
-        self.download_form = {}
+        self._reload_data()
         self._open_modal("Download Image")
 
     def _render_download_modal(self,) -> None:
@@ -3063,7 +3131,7 @@ class HarmonyEmulatorApp:
         )
         imgui.separator()
 
-        installed = {image.id for image in self.installed_images}
+        installed = self.present_image_ids
 
         if imgui.begin_table("download-catalog", 3, TABLE_FLAGS, (0.0, 280.0)):
 
@@ -3072,35 +3140,39 @@ class HarmonyEmulatorApp:
             imgui.table_setup_column("ACTIONS", imgui.TableColumnFlags_.width_fixed, 130.0)
             imgui.table_headers_row()
 
-            for item in CATALOG:
+            for item in self.image_catalog:
 
                 imgui.table_next_row(0, 40.0)
                 imgui.table_next_column(); imgui.align_text_to_frame_padding(); imgui.text(item.name)
-                imgui.table_next_column(); imgui.align_text_to_frame_padding(); imgui.text(item.version)
+                imgui.table_next_column(); imgui.align_text_to_frame_padding(); imgui.text(f"{item.version} ({item.architecture})")
                 imgui.table_next_column()
 
                 if item.identifier in installed:
 
                     imgui.align_text_to_frame_padding()
-                    self._status_text("Installed")
+                    self._status_text("Downloaded")
 
                 elif item.available:
 
-                    if self._primary_button(f"{fa.ICON_FA_DOWNLOAD}  Install##{item.identifier}"):
+                    active = next((record for record in self.downloads if record.catalog_id == item.identifier
+                                   and record.status in ACTIVE_DOWNLOAD_STATES), None)
+                    if active is not None:
+                        self._status_text(active.status)
+                    elif self._primary_button(f"{fa.ICON_FA_DOWNLOAD}  Download##{item.identifier}"):
 
-                        self._install_local_image(item.identifier)
+                        self._start_image_download(item.identifier)
 
                 else:
 
                     imgui.begin_disabled()
-                    imgui.button(f"Coming soon##{item.identifier}")
+                    imgui.button(f"Unavailable##{item.identifier}")
                     imgui.end_disabled()
 
             imgui.end_table()
 
-        if self.modal_error:
+        if self.modal_error or self.catalog_error:
 
-            imgui.text_colored(palette(self.dark)["error"], self.modal_error)
+            imgui.text_colored(palette(self.dark)["error"], self.modal_error or self.catalog_error)
 
         imgui.set_cursor_pos_y(
 
@@ -3115,119 +3187,35 @@ class HarmonyEmulatorApp:
 
         imgui.end_popup()
 
-    def _install_local_image(self, identifier: str,) -> None:
-
-        item = next((entry for entry in CATALOG if entry.identifier == identifier), None)
-
-        if item is None or not item.available:
-
-            self.modal_error = "This HarmonyOS version is not available yet"
-
-            return
+    def _start_image_download(self, identifier: str,) -> None:
 
         try:
-
-            image_directory, runtime_ramdisk = local_package_paths(self.root)
-            files = validate_local_package(image_directory, runtime_ramdisk)
-            image = ImageRecord(
-
-                id=item.identifier,
-                name=item.name,
-                version=item.version,
-                api=item.api,
-                architecture=item.architecture,
-                directory=str(image_directory),
-                kernel=str(files["kernel"]),
-                source_ramdisk=str(files["source_ramdisk"]),
-                runtime_ramdisk=str(files["runtime_ramdisk"]),
-                system=str(files["system"]),
-                vendor=str(files["vendor"]),
-                sys_prod=str(files["sys_prod"]),
-                userdata=str(files["userdata"]),
-                installed_at=datetime.now().astimezone().isoformat(timespec="seconds"),
-
-            )
-            total = self.backend.disk_usage(
-
-                [
-
-                    Path(image.kernel),
-                    Path(image.source_ramdisk),
-                    Path(image.system),
-                    Path(image.vendor),
-                    Path(image.sys_prod),
-                    Path(image.userdata),
-
-                ]
-
-            )
-            self.store.upsert_image(image)
-            self.store.upsert_download(
-
-                DownloadRecord(
-
-                    id=f"local-{item.identifier}",
-                    name=item.version,
-                    url=f"local://{image_directory}",
-                    destination=str(image_directory),
-                    status="Complete",
-                    progress=1.0,
-                    downloaded=total,
-                    total=total,
-                    created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
-
-                )
-
-            )
-            self.store.add_activity("success", "Image installed", item.version)
+            item = next((entry for entry in self.image_catalog if entry.identifier == identifier), None)
+            if item is None:
+                raise ValueError("Image is not present in downloads.json")
+            self.backend.image_downloader.start(item, lambda _record: self.events.put(("download", None)))
             self._reload_data()
-            self._toast(f"Installed {item.version}", "success")
-            self._close_modal()
-
-        except (OSError, ValueError) as error:
-
+            self._toast(f"Downloading {item.version} ({item.architecture})", "info")
+            if self.modal_name == "Download Image":
+                self._close_modal()
+        except (OSError, RuntimeError, ValueError) as error:
             self.modal_error = str(error)
+            self._toast(str(error), "error")
 
-    def _save_download(self,) -> None:
+    def _cancel_image_download(self, identifier: str,) -> None:
 
-        name = self.download_form["name"].strip()
-        url = self.download_form["url"].strip()
-        destination = self.download_form["destination"].strip()
+        try:
+            self.backend.image_downloader.cancel(identifier, lambda _record: self.events.put(("download", None)))
+        except (OSError, RuntimeError, ValueError) as error:
+            self._toast(str(error), "error")
 
-        if not name or not url or not destination:
+    def _remove_image_download(self, identifier: str,) -> None:
 
-            self.modal_error = "Name, URL and destination are required"
-
-            return
-
-        parsed_url = urlsplit(url)
-
-        if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname:
-
-            self.modal_error = "Download URL must contain an HTTP or HTTPS host"
-
-            return
-
-        identifier = datetime.now().strftime("download-%Y%m%d%H%M%S%f")
-        record = DownloadRecord(
-
-            identifier,
-            name,
-            url,
-            destination,
-            created_at=datetime.now().astimezone().isoformat(timespec="seconds"),
-
-        )
-        self.store.upsert_download(record)
-        self._reload_data()
-        self.backend.start_download(
-
-            record,
-            lambda _record: self.events.put(("download", None)),
-
-        )
-        self._toast(f"Downloading {name}", "info")
-        self._close_modal()
+        try:
+            self.backend.image_downloader.remove(identifier)
+            self.events.put(("download", None))
+        except (OSError, RuntimeError, ValueError) as error:
+            self._toast(str(error), "error")
 
     def _poll_file_dialog(self,) -> None:
 
@@ -3357,11 +3345,6 @@ class HarmonyEmulatorApp:
         elif isinstance(target, tuple) and target[0] == "workspace-manifest":
 
             self._export_workspace_manifest(Path(value))
-
-        elif isinstance(target, tuple):
-
-            _form, key = target
-            self.download_form[key] = str(value)
 
         else:
 
