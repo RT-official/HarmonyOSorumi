@@ -1,0 +1,449 @@
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from gui.image_downloads import ImageDownloader, ReleaseSource, load_catalog
+from gui.store import DownloadRecord, GuiStore, ImageRecord
+
+
+class Response(io.BytesIO):
+    def __init__(self, data, status=200, headers=None):
+        super().__init__(data)
+        self.status = status
+        self.headers = headers or {}
+
+
+class ImageDownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.store = GuiStore(self.root)
+        self.store.save_settings({'downloads_directory': str(self.root / 'downloads'),
+                                  'images_directory': str(self.root / 'images')})
+        archive = io.BytesIO()
+        self.files = {f'phone/{name}': name.encode() for name in
+                      ('bzImage', 'ramdisk.img', 'system.img', 'vendor.img', 'sys_prod.img', 'userdata.img')}
+        with zipfile.ZipFile(archive, 'w') as package:
+            for name, data in self.files.items():
+                package.writestr(name, data)
+        self.archive = archive.getvalue()
+        self.parts = [self.archive[:len(self.archive) // 2], self.archive[len(self.archive) // 2:]]
+        prefix = 'https://github.com/example/images/releases/download/images-v1/'
+        self.document = {'schema_version': 1, 'images': [{
+            'id': 'sample-image', 'name': 'Huawei_Phone', 'display_name': 'HarmonyOS test',
+            'api': 18, 'architecture': 'x86_64', 'available': True,
+            'release': {'repository': 'example/images', 'tag': 'images-v1'},
+            'package': {'name': 'sample.zip', 'format': 'zip', 'assembly': 'concat',
+                        'size': len(self.archive), 'sha256': hashlib.sha256(self.archive).hexdigest(),
+                        'unpacked_size': sum(map(len, self.files.values()))},
+            'parts': [{'order': i, 'name': f'sample.zip.part{i:03}', 'size': len(data),
+                       'sha256': hashlib.sha256(data).hexdigest(), 'url': prefix + f'sample.zip.part{i:03}'}
+                      for i, data in enumerate(self.parts, 1)],
+            'layout': dict(zip(('kernel', 'source_ramdisk', 'system', 'vendor', 'sys_prod', 'userdata'), self.files)),
+        }]}
+        self.save_catalog()
+        self.downloader = ImageDownloader(self.root, self.store)
+
+    def save_catalog(self):
+        (self.root / 'downloads.json').write_text(json.dumps(self.document))
+
+    def entry(self):
+        self.save_catalog()
+        return load_catalog(self.root)[0]
+
+    def run_transfer(self, open_part=None, callback=None):
+        entry = self.entry()
+        done = threading.Event()
+        def notify(record):
+            if callback:
+                callback(record)
+            if record.status in {'Complete', 'Failed', 'Paused', 'Cancelled'}:
+                done.set()
+        def open_default(_source, _entry, part, offset=0):
+            return Response(self.parts[part.order - 1][offset:], 206 if offset else 200,
+                            {'Content-Range': f'bytes {offset}-{part.size - 1}/{part.size}'} if offset else {})
+        with patch.object(ReleaseSource, 'open', open_part or open_default):
+            record = self.downloader.start(entry, notify)
+            self.assertTrue(done.wait(5), 'Download worker did not finish')
+        return self.store.downloads()[0]
+
+    def test_full_download_verifies_extracts_and_registers_image(self):
+        asset = self.root / 'assets/boot/ramdisk-generic.img'
+        asset.parent.mkdir(parents=True)
+        asset.write_bytes(b'runtime ramdisk')
+        record = self.run_transfer()
+        self.assertEqual(record.status, 'Complete', record.error)
+        image = self.store.images()[0]
+        self.assertTrue(image.boot_supported)
+        self.assertEqual(Path(image.runtime_ramdisk).read_bytes(), b'runtime ramdisk')
+        for name, data in self.files.items():
+            self.assertEqual((Path(image.directory) / name).read_bytes(), data)
+        self.assertFalse((self.root / 'downloads/.sample-image-parts').exists())
+
+    def test_arm64_is_downloadable_but_not_offered_as_bootable(self):
+        self.document['images'][0]['architecture'] = 'arm64'
+        self.document['images'][0]['compatibility'] = {'boot_supported': False}
+        record = self.run_transfer()
+        self.assertEqual(record.status, 'Complete', record.error)
+        self.assertFalse(self.store.images()[0].boot_supported)
+        self.assertEqual(self.store.images()[0].runtime_ramdisk, '')
+
+    def test_part_hash_mismatch_does_not_register_an_image(self):
+        self.document['images'][0]['parts'][0]['sha256'] = '0' * 64
+        record = self.run_transfer()
+        self.assertEqual(record.status, 'Failed')
+        self.assertIn('SHA-256', record.error)
+        self.assertEqual(self.store.images(), [])
+
+    def test_archive_hash_is_verified_separately(self):
+        self.document['images'][0]['package']['sha256'] = '0' * 64
+        record = self.run_transfer()
+        self.assertEqual(record.status, 'Failed')
+        self.assertIn('Assembled archive', record.error)
+        self.assertEqual(self.store.images(), [])
+
+    def test_incomplete_download_can_be_resumed(self):
+        def interrupted(_source, _entry, part, offset=0):
+            return Response(self.parts[part.order - 1][:10])
+        record = self.run_transfer(interrupted)
+        self.assertEqual(record.status, 'Failed')
+        seen = []
+        def resumed(_source, _entry, part, offset=0):
+            seen.append(offset)
+            return Response(self.parts[part.order - 1][offset:], 206 if offset else 200,
+                            {'Content-Range': f'bytes {offset}-{part.size - 1}/{part.size}'} if offset else {})
+        record = self.run_transfer(resumed)
+        self.assertEqual(record.status, 'Complete', record.error)
+        self.assertEqual(seen[0], 10)
+
+    def test_server_ignoring_range_restarts_part(self):
+        cache = self.root / 'downloads/.sample-image-parts'
+        cache.mkdir(parents=True)
+        (cache / 'sample.zip.part001.partial').write_bytes(self.parts[0][:10])
+        def full_response(_source, _entry, part, offset=0):
+            return Response(self.parts[part.order - 1])
+        record = self.run_transfer(full_response)
+        self.assertEqual(record.status, 'Complete', record.error)
+        self.assertEqual(record.downloaded, len(self.archive))
+
+    def test_resume_keeps_partial_cache_after_download_directory_changes(self):
+        def interrupted(_source, _entry, part, offset=0):
+            return Response(self.parts[part.order - 1][:10])
+        previous = self.run_transfer(interrupted)
+        cache = Path(previous.cache_directory)
+        self.assertEqual(previous.status, 'Failed')
+        self.store.save_settings({'downloads_directory': str(self.root / 'changed-downloads')})
+        offsets = []
+        def resumed(_source, _entry, part, offset=0):
+            offsets.append(offset)
+            return Response(self.parts[part.order - 1][offset:], 206 if offset else 200,
+                            {'Content-Range': f'bytes {offset}-{part.size - 1}/{part.size}'} if offset else {})
+        record = self.run_transfer(resumed)
+        self.assertEqual(record.status, 'Complete', record.error)
+        self.assertEqual(offsets[0], 10)
+        self.assertEqual(record.cache_directory, str(cache))
+        self.assertEqual(record.created_at, previous.created_at)
+        self.assertFalse(cache.exists())
+        self.assertFalse((self.root / 'changed-downloads/.sample-image-parts').exists())
+
+    def test_resume_keeps_verified_parts_after_restart_and_directory_change(self):
+        cache = self.root / 'downloads/.sample-image-parts'
+        cache.mkdir(parents=True)
+        (cache / 'sample.zip.part001').write_bytes(self.parts[0])
+        self.store.upsert_download(DownloadRecord(
+            'image-sample-image', 'sample', '', str(self.root / 'images/sample-image'),
+            status='Downloading', catalog_id='sample-image', cache_directory=str(cache),
+        ))
+        self.downloader = ImageDownloader(self.root, self.store)
+        self.store.save_settings({'downloads_directory': str(self.root / 'changed-downloads')})
+        requested = []
+        def download(_source, _entry, part, offset=0):
+            requested.append(part.order)
+            return Response(self.parts[part.order - 1])
+        record = self.run_transfer(download)
+        self.assertEqual(record.status, 'Complete', record.error)
+        self.assertEqual(requested, [2])
+        self.assertFalse(cache.exists())
+
+    def test_retry_with_missing_cache_uses_current_download_directory(self):
+        previous, cache = self.pending_record('Failed')
+        (cache / 'sample.zip.part001.partial').unlink()
+        cache.rmdir()
+        downloads = self.root / 'changed-downloads'
+        self.store.save_settings({'downloads_directory': str(downloads)})
+        record = self.run_transfer()
+        self.assertEqual(record.status, 'Complete', record.error)
+        self.assertEqual(record.cache_directory, str(downloads / '.sample-image-parts'))
+
+    def test_image_registration_locks_reads_and_writes(self):
+        original = self.store.images
+        def checked_images():
+            acquired = []
+            def try_lock():
+                available = self.store._records_lock.acquire(blocking=False)
+                acquired.append(available)
+                if available:
+                    self.store._records_lock.release()
+            thread = threading.Thread(target=try_lock)
+            thread.start()
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(acquired, [False], 'Image registration read without holding its lock')
+            return original()
+        image = self.image_record('first')
+        with patch.object(self.store, 'images', side_effect=checked_images):
+            self.store.upsert_image(image)
+            self.store.upsert_image(image)
+        self.assertEqual([entry.id for entry in self.store.images()], ['first'])
+
+    def image_record(self, identifier):
+        values = {key: str(self.root / identifier / key) for key in
+                  ('directory', 'kernel', 'source_ramdisk', 'runtime_ramdisk', 'system', 'vendor', 'sys_prod', 'userdata')}
+        return ImageRecord(id=identifier, name=identifier, version='test', api=18, architecture='x86_64', **values)
+
+    def test_concurrent_image_registrations_preserve_every_record(self):
+        ready = threading.Barrier(2)
+        errors = []
+        def register(identifier):
+            try:
+                ready.wait(timeout=5)
+                self.store.upsert_image(self.image_record(identifier))
+            except Exception as error:
+                errors.append(error)
+        threads = [threading.Thread(target=register, args=(identifier,)) for identifier in ('first', 'second')]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual({entry.id for entry in self.store.images()}, {'first', 'second'})
+
+    def test_verified_parts_are_reused(self):
+        cache = self.root / 'downloads/.sample-image-parts'
+        cache.mkdir(parents=True)
+        (cache / 'sample.zip.part001').write_bytes(self.parts[0])
+        seen = []
+        def download(_source, _entry, part, offset=0):
+            seen.append(part.order)
+            return Response(self.parts[part.order - 1])
+        self.assertEqual(self.run_transfer(download).status, 'Complete')
+        self.assertEqual(seen, [2])
+
+    def test_pause_and_cancel(self):
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                def notify(record):
+                    if record.status == 'Downloading':
+                        self.downloader.control(record.id, cancel=cancel)
+                record = self.run_transfer(callback=notify)
+                self.assertEqual(record.status, 'Cancelled' if cancel else 'Paused')
+                self.assertEqual(self.store.images(), [])
+
+    def cancel_and_wait(self, record):
+        finished = threading.Event()
+        self.downloader.cancel(record.id, lambda entry: finished.set() if entry.status in {'Cancelled', 'Failed'} else None)
+        self.assertTrue(finished.wait(5), 'Cancellation did not finish')
+        return next(entry for entry in self.store.downloads() if entry.id == record.id)
+
+    def pending_record(self, status):
+        cache = self.root / 'downloads/.sample-image-parts'
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / 'sample.zip.part001.partial').write_bytes(b'partial')
+        record = DownloadRecord('image-sample-image', 'sample', '', str(self.root / 'images/sample-image'),
+                                status=status, catalog_id='sample-image', downloaded=7,
+                                progress=.25, error='previous failure', cache_directory=str(cache))
+        self.store.upsert_download(record)
+        return record, cache
+
+    def test_cancel_paused_and_failed_downloads_removes_partial_files(self):
+        for status in ('Paused', 'Failed'):
+            with self.subTest(status=status):
+                record, cache = self.pending_record(status)
+                other = cache.parent / 'keep.txt'
+                other.write_text('keep')
+                result = self.cancel_and_wait(record)
+                self.assertEqual(result.status, 'Cancelled', result.error)
+                self.assertEqual((result.downloaded, result.progress, result.speed, result.error), (0, 0, 0, ''))
+                self.assertFalse(cache.exists())
+                self.assertEqual(other.read_text(), 'keep')
+
+    def test_cancel_uses_recorded_cache_even_when_settings_change(self):
+        record, cache = self.pending_record('Paused')
+        self.store.save_settings({'downloads_directory': str(self.root / 'other-downloads')})
+        self.assertEqual(self.cancel_and_wait(record).status, 'Cancelled')
+        self.assertFalse(cache.exists())
+
+    def test_cancel_recovers_legacy_cache_and_removes_abandoned_extraction(self):
+        record, cache = self.pending_record('Paused')
+        record.cache_directory = ''
+        self.store.upsert_download(record)
+        staging = self.root / 'images/.sample-image-extracting'
+        staging.mkdir(parents=True)
+        (staging / 'system.img').write_bytes(b'partially extracted')
+        self.assertEqual(self.cancel_and_wait(record).status, 'Cancelled')
+        self.assertFalse(cache.exists())
+        self.assertFalse(staging.exists())
+
+    def test_cancel_never_removes_completed_images(self):
+        record, cache = self.pending_record('Complete')
+        destination = Path(record.destination)
+        destination.mkdir(parents=True)
+        (destination / 'system.img').write_bytes(b'installed')
+        self.downloader.cancel(record.id, lambda entry: self.fail('Completed downloads cannot be cancelled'))
+        self.assertEqual((destination / 'system.img').read_bytes(), b'installed')
+        self.assertTrue(cache.exists())
+        self.assertEqual(self.store.downloads()[0].status, 'Complete')
+
+    def test_cancel_does_not_follow_cache_symlinks(self):
+        record, cache = self.pending_record('Paused')
+        (cache / 'sample.zip.part001.partial').unlink()
+        cache.rmdir()
+        elsewhere = self.root / 'keep'
+        elsewhere.mkdir()
+        (elsewhere / 'keep.txt').write_text('keep')
+        cache.symlink_to(elsewhere, target_is_directory=True)
+        self.assertEqual(self.cancel_and_wait(record).status, 'Cancelled')
+        self.assertFalse(cache.is_symlink())
+        self.assertEqual((elsewhere / 'keep.txt').read_text(), 'keep')
+
+    def test_cancel_reports_cleanup_failure_without_claiming_success(self):
+        record, cache = self.pending_record('Paused')
+        with patch('gui.image_downloads.shutil.rmtree', side_effect=PermissionError('permission denied')):
+            result = self.cancel_and_wait(record)
+        self.assertEqual(result.status, 'Failed')
+        self.assertIn('Could not remove partial download', result.error)
+        self.assertTrue(cache.exists())
+
+    def test_cancel_during_network_failure_still_removes_partial_files(self):
+        downloader = self.downloader
+        class InterruptedResponse(Response):
+            def read(self, size=-1):
+                downloader.cancel('image-sample-image', lambda entry: None)
+                raise OSError('connection closed')
+        def response(_source, _entry, part, offset=0):
+            return InterruptedResponse(b'')
+        record = self.run_transfer(response)
+        self.assertEqual(record.status, 'Cancelled', record.error)
+        self.assertFalse((self.root / 'downloads/.sample-image-parts').exists())
+
+    def test_remove_cancelled_download_deletes_only_its_record(self):
+        record, cache = self.pending_record('Paused')
+        self.cancel_and_wait(record)
+        self.store.upsert_download(DownloadRecord('other-download', 'other', '', '', status='Complete'))
+        self.downloader.remove(record.id)
+        self.assertEqual([entry.id for entry in self.store.downloads()], ['other-download'])
+        self.assertFalse(cache.exists())
+
+    def test_remove_completed_download_preserves_installed_image(self):
+        record = self.run_transfer()
+        self.assertEqual(record.status, 'Complete')
+        image = self.store.images()[0]
+        kernel = Path(image.kernel).read_bytes()
+        self.downloader.remove(record.id)
+        self.assertEqual(self.store.downloads(), [])
+        self.assertEqual(self.store.images()[0].id, image.id)
+        self.assertEqual(Path(image.kernel).read_bytes(), kernel)
+
+    def test_remove_requires_cancellation_before_discarding_partial_downloads(self):
+        for status in ('Queued', 'Downloading', 'Paused', 'Failed', 'Cancelling'):
+            with self.subTest(status=status):
+                record, cache = self.pending_record(status)
+                with self.assertRaisesRegex(ValueError, 'Cancel the download'):
+                    self.downloader.remove(record.id)
+                self.assertTrue(cache.exists())
+                self.assertEqual(self.store.downloads()[0].status, status)
+
+    def test_remove_waits_for_worker_cleanup_to_finish(self):
+        record, cache = self.pending_record('Cancelled')
+        self.downloader.transfers[record.id] = threading.Event(), threading.Event()
+        with self.assertRaisesRegex(ValueError, 'Wait for the download'):
+            self.downloader.remove(record.id)
+        self.assertEqual(self.store.downloads()[0].id, record.id)
+
+    def test_remove_missing_download_is_harmless(self):
+        self.downloader.remove('missing')
+        self.assertEqual(self.store.downloads(), [])
+
+    def test_disk_space_checked_before_network(self):
+        with patch('gui.image_downloads.shutil.disk_usage') as usage, patch.object(ReleaseSource, 'open') as network:
+            usage.return_value.free = 0
+            record = self.run_transfer()
+        self.assertEqual(record.status, 'Failed')
+        self.assertIn('free space', record.error)
+
+    def test_existing_destination_is_not_deleted(self):
+        target = self.root / 'images/sample-image'
+        target.mkdir(parents=True)
+        (target / 'keep.txt').write_text('keep')
+        self.assertEqual(self.run_transfer().status, 'Failed')
+        self.assertEqual((target / 'keep.txt').read_text(), 'keep')
+
+    def test_unsafe_archives_are_rejected(self):
+        for path in ('../escape', '/escape', 'phone/../../escape', 'phone\\escape', 'phone/con.txt'):
+            with self.subTest(path=path):
+                archive = self.root / 'bad.zip'
+                with zipfile.ZipFile(archive, 'w') as package:
+                    package.writestr(path, b'bad')
+                with self.assertRaises(ValueError):
+                    self.downloader.extract(archive, self.root / 'extract', self.entry(), lambda: None)
+                self.assertFalse((self.root / 'escape').exists())
+
+    def test_duplicate_and_symlink_entries_are_rejected(self):
+        for link in (False, True):
+            archive = self.root / 'bad.zip'
+            with zipfile.ZipFile(archive, 'w') as package:
+                info = zipfile.ZipInfo('phone/link')
+                info.external_attr = (0o120777 if link else 0o100644) << 16
+                package.writestr(info, b'data')
+                if not link:
+                    package.writestr('PHONE/LINK', b'data')
+            with self.assertRaises(ValueError):
+                self.downloader.extract(archive, self.root / 'extract', self.entry(), lambda: None)
+
+    def test_invalid_content_range_is_rejected(self):
+        cache = self.root / 'downloads/.sample-image-parts'
+        cache.mkdir(parents=True)
+        (cache / 'sample.zip.part001.partial').write_bytes(self.parts[0][:10])
+        def invalid(_source, _entry, part, offset=0):
+            return Response(self.parts[0][10:], 206, {'Content-Range': 'bytes 0-10/20'})
+        record = self.run_transfer(invalid)
+        self.assertEqual(record.status, 'Failed')
+        self.assertIn('Content-Range', record.error)
+
+    def test_oversized_part_is_rejected(self):
+        def oversized(_source, _entry, part, offset=0):
+            return Response(self.parts[part.order - 1] + b'overflow')
+        record = self.run_transfer(oversized)
+        self.assertEqual(record.status, 'Failed')
+        self.assertIn('expected size', record.error)
+
+    def test_concurrent_download_of_same_image_is_rejected(self):
+        self.downloader.transfers['image-sample-image'] = threading.Event(), threading.Event()
+        with self.assertRaisesRegex(ValueError, 'active download'):
+            self.downloader.start(self.entry(), lambda record: None)
+
+    def test_interrupted_download_becomes_resumable_after_restart(self):
+        self.store.upsert_download(DownloadRecord('image-sample-image', 'sample', '', '',
+                                                 status='Extracting', catalog_id='sample-image'))
+        ImageDownloader(self.root, self.store)
+        self.assertEqual(self.store.downloads()[0].status, 'Paused')
+
+    def test_missing_required_image_is_not_published(self):
+        self.document['images'][0]['layout']['system'] = 'phone/missing.img'
+        record = self.run_transfer()
+        self.assertEqual(record.status, 'Failed')
+        self.assertEqual(self.store.images(), [])
+        self.assertFalse((self.root / 'images/sample-image').exists())
+
+if __name__ == '__main__':
+    unittest.main()

@@ -73,6 +73,9 @@ class DownloadRecord:
     total: int = 0
     error: str = ""
     created_at: str = ""
+    catalog_id: str = ""
+    speed: float = 0.0
+    cache_directory: str = ""
 
 
 @dataclass(slots=True)
@@ -93,6 +96,7 @@ class ImageRecord:
     sys_prod: str
     userdata: str
     installed_at: str = ""
+    boot_supported: bool = True
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -375,21 +379,23 @@ class GuiStore:
 
     def upsert_image(self, record: ImageRecord,) -> None:
 
-        records = self.images()
+        with self._records_lock:
 
-        for index, current in enumerate(records):
+            records = self.images()
 
-            if current.id == record.id:
+            for index, current in enumerate(records):
 
-                records[index] = record
+                if current.id == record.id:
 
-                break
+                    records[index] = record
 
-        else:
+                    break
 
-            records.append(record)
+            else:
 
-        self.save_images(records)
+                records.append(record)
+
+            self.save_images(records)
 
     def save_downloads(self, records: list[DownloadRecord],) -> None:
 
@@ -418,6 +424,12 @@ class GuiStore:
                 records.insert(0, record)
 
             self.save_downloads(records[:200])
+
+    def remove_download(self, identifier: str,) -> None:
+
+        with self._records_lock:
+
+            self.save_downloads([record for record in self.downloads() if record.id != identifier])
 
     def settings(self,) -> dict[str, Any]:
 
