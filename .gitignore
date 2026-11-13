@@ -10,6 +10,7 @@ build/
 out/
 
 # HarmonyOS local files
+Kurumi_Device_Controls.ini
 runtime/
 logs/
 analysis/
