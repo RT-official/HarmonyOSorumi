@@ -2117,17 +2117,33 @@ class HarmonyEmulatorApp:
 
         )
 
-    def _primary_button(self, label: str, size: tuple[float, float] = (0.0, 0.0),) -> bool:
+    def _primary_button(
+
+        self,
+        label: str,
+        size: tuple[float, float] = (0.0, 0.0),
+        *,
+        disabled: bool = False,
+
+    ) -> bool:
 
         colors = palette(self.dark)
         imgui.push_style_color(imgui.Col_.button, colors["primary"])
         imgui.push_style_color(imgui.Col_.button_hovered, colors["primary_hover"])
         imgui.push_style_color(imgui.Col_.button_active, colors["primary_hover"])
         imgui.push_style_color(imgui.Col_.text, colors["on_primary"])
-        clicked = imgui.button(label, size)
-        imgui.pop_style_color(4)
+        imgui.begin_disabled(disabled)
 
-        return clicked
+        try:
+
+            clicked = imgui.button(label, size)
+
+        finally:
+
+            imgui.end_disabled()
+            imgui.pop_style_color(4)
+
+        return clicked and not disabled
 
     def _section_header(
 
@@ -5346,6 +5362,7 @@ class HarmonyEmulatorApp:
         except (OSError, RuntimeError, ValueError) as error:
             self._toast(f"Unable to save packet capture: {error}", "error")
 
+    @staticmethod
     def _packet_payload_text(payload: bytes) -> str:
         if not payload:
             return "No application payload in this packet."
