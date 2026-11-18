@@ -265,6 +265,42 @@ class ImageDownloadTests(unittest.TestCase):
         self.store.upsert_download(record)
         return record, cache
 
+    def test_pending_cancel_never_announces_completion_before_persisting_it(self):
+        record, _cache = self.pending_record('Paused')
+        mutated, release, finished = threading.Event(), threading.Event(), threading.Event()
+        notifications, workers = [], []
+        finish = self.downloader._finish_cancellation
+        start = threading.Thread.start
+
+        def finish_before_persist(entry):
+            finish(entry)
+            mutated.set()
+            release.wait(5)
+
+        def start_and_wait(worker):
+            workers.append(worker)
+            start(worker)
+            self.assertTrue(mutated.wait(5), 'Cleanup did not reach the persistence barrier')
+
+        def notify(entry):
+            saved = next(item for item in self.store.downloads() if item.id == entry.id)
+            notifications.append((entry.status, saved.status))
+            if saved.status == 'Cancelled':
+                finished.set()
+
+        with patch.object(self.downloader, '_finish_cancellation', side_effect=finish_before_persist), \
+             patch.object(threading.Thread, 'start', start_and_wait):
+            try:
+                self.downloader.cancel(record.id, notify)
+                self.assertEqual(notifications, [('Cancelling', 'Cancelling')])
+                self.assertFalse(finished.is_set())
+            finally:
+                release.set()
+                for worker in workers:
+                    worker.join(5)
+            self.assertTrue(finished.is_set())
+            self.assertEqual(notifications[-1], ('Cancelled', 'Cancelled'))
+
     def test_cancel_paused_and_failed_downloads_removes_partial_files(self):
         for status in ('Paused', 'Failed'):
             with self.subTest(status=status):
@@ -276,6 +312,35 @@ class ImageDownloadTests(unittest.TestCase):
                 self.assertEqual((result.downloaded, result.progress, result.speed, result.error), (0, 0, 0, ''))
                 self.assertFalse(cache.exists())
                 self.assertEqual(other.read_text(), 'keep')
+
+    def test_pending_cleanup_continues_when_initial_callback_raises(self):
+        record, cache = self.pending_record('Paused')
+        finished = threading.Event()
+
+        def notify(entry):
+            if entry.status == 'Cancelling':
+                raise RuntimeError('Notification failed')
+            finished.set()
+
+        with self.assertRaisesRegex(RuntimeError, 'Notification failed'):
+            self.downloader.cancel(record.id, notify)
+        self.assertTrue(finished.wait(5), 'Cleanup did not finish after callback failure')
+        self.assertEqual(self.store.downloads()[0].status, 'Cancelled')
+        self.assertNotIn(record.id, self.downloader.transfers)
+        self.assertFalse(cache.exists())
+
+    def test_pending_cleanup_start_failure_releases_transfer(self):
+        record, cache = self.pending_record('Paused')
+        notifications = []
+        with patch.object(threading.Thread, 'start', side_effect=RuntimeError('Cannot start worker')):
+            with self.assertRaisesRegex(RuntimeError, 'Cannot start worker'):
+                self.downloader.cancel(record.id, lambda entry: notifications.append(entry.status))
+        self.assertEqual(notifications, ['Cancelling'])
+        saved = self.store.downloads()[0]
+        self.assertEqual(saved.status, 'Failed')
+        self.assertEqual(saved.error, 'Could not start download cleanup')
+        self.assertNotIn(record.id, self.downloader.transfers)
+        self.assertTrue(cache.exists())
 
     def test_cancel_uses_recorded_cache_even_when_settings_change(self):
         record, cache = self.pending_record('Paused')

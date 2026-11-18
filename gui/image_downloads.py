@@ -46,6 +46,7 @@ class ImageDownloader:
                 pause.set()
 
     def cancel(self, identifier: str, callback: Callable[[DownloadRecord], None]) -> None:
+        cleanup_pending = False
         with self.lock:
             record = next((entry for entry in self.store.downloads() if entry.id == identifier), None)
             if record is None or record.status in {'Complete', 'Cancelled', 'Cancelling'}:
@@ -64,16 +65,22 @@ class ImageDownloader:
                 pause, cancel = threading.Event(), threading.Event()
                 cancel.set()
                 self.transfers[identifier] = pause, cancel
+                cleanup_pending = True
+        # Notify before the worker can mutate the shared record to a terminal state.
+        try:
+            callback(record)
+        finally:
+            if cleanup_pending:
                 try:
                     threading.Thread(target=self._cancel_pending, args=(record, callback), daemon=True,
                                      name=f'cancel-{record.catalog_id}').start()
                 except Exception:
-                    self.transfers.pop(identifier, None)
-                    record.status = 'Failed'
-                    record.error = 'Could not start download cleanup'
-                    self.store.upsert_download(record)
+                    with self.lock:
+                        self.transfers.pop(identifier, None)
+                        record.status = 'Failed'
+                        record.error = 'Could not start download cleanup'
+                        self.store.upsert_download(record)
                     raise
-        callback(record)
 
     def remove(self, identifier: str) -> None:
         with self.lock:
