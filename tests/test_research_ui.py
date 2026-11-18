@@ -54,6 +54,12 @@ class ResearchButtonTests(unittest.TestCase):
         self.assertTrue(text.endswith('GET /..'))
         self.assertIn('0010', self.app._packet_payload_text(b'A' * 17))
 
+    def test_busy_device_command_reports_an_error_without_crashing(self):
+        self.app._toast = Mock()
+        operation = Mock(side_effect=RuntimeError('Another device operation is in progress'))
+        self.app._run_backend('Starting device', operation)
+        self.app._toast.assert_called_with('Another device operation is in progress', 'error')
+
     def test_internal_gui_calls_match_their_method_signatures(self):
         tree = ast.parse(inspect.getsource(HarmonyEmulatorApp))
         for call in ast.walk(tree):

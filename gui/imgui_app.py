@@ -2435,15 +2435,10 @@ class HarmonyEmulatorApp:
     ) -> None:
 
         self._toast(f"{label}...", "info")
-        operation(
-
-            lambda success, output: self.events.put(
-
-                ("command", (label, success, output))
-
-            )
-
-        )
+        try:
+            operation(lambda success, output: self.events.put(('command', (label, success, output))))
+        except (OSError, RuntimeError, ValueError) as error:
+            self._toast(str(error), 'error')
 
     def _start_instance(self, instance: InstanceRecord,) -> None:
 

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -57,6 +58,7 @@ class RuntimeSnapshot:
     cpu_percent: float = 0.0
     memory_bytes: int = 0
     uptime_seconds: int = 0
+    process_started_at: float = 0.0
 
 
 class EmulatorBackend:
@@ -75,6 +77,7 @@ class EmulatorBackend:
         self._hdc_status_checked_at = 0.0
         self._diagnostics_cache: dict[str, str] | None = None
         self._diagnostics_lock = threading.Lock()
+        self._device_lock = threading.Lock()
         self._application_manager: ApplicationManagerProvider | None = None
         self._arkui_inspector: ArkUiInspectorProvider | None = None
         self._crash_analyzer: CrashAnalyzerProvider | None = None
@@ -211,7 +214,7 @@ class EmulatorBackend:
 
             process = self._processes.get(state.pid)
 
-            if process is None:
+            if process is None or not process.is_running():
 
                 process = psutil.Process(state.pid)
                 self._processes[state.pid] = process
@@ -219,6 +222,7 @@ class EmulatorBackend:
             memory_bytes = process.memory_info().rss
             uptime_seconds = max(0, int(time.time() - process.create_time()))
             cpu_percent = process.cpu_percent(interval=None)
+            process_started_at = process.create_time()
 
         except psutil.Error:
 
@@ -235,10 +239,11 @@ class EmulatorBackend:
             cpu_percent=cpu_percent,
             memory_bytes=memory_bytes,
             uptime_seconds=uptime_seconds,
+            process_started_at=process_started_at,
 
         )
 
-    def run_cli(self, arguments: list[str], callback: OutputCallback,) -> None:
+    def run_cli(self, arguments: list[str], callback: OutputCallback, *, timeout: float | None = None) -> None:
         """Executa a CLI em segundo plano e devolve sua saída à fila da GUI."""
 
         def worker() -> None:
@@ -254,19 +259,89 @@ class EmulatorBackend:
                     errors="replace",
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
-                    timeout=None,
+                    timeout=timeout,
                     check=False,
 
                 )
                 callback(result.returncode == 0, result.stdout.strip())
 
-            except OSError as error:
+            except (OSError, subprocess.TimeoutExpired) as error:
 
                 callback(False, str(error))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def start(self, instance: InstanceRecord, callback: OutputCallback,) -> None:
+
+        self._device_transition(lambda completed: self._start(instance, completed), callback)
+
+    def stop(self, callback: OutputCallback, *, expected_runtime: RuntimeSnapshot | None = None) -> None:
+
+        self._device_transition(lambda completed: self._stop(completed, expected_runtime), callback)
+
+    @contextmanager
+    def device_access(self):
+
+        if not self._device_lock.acquire(blocking=False):
+            raise RuntimeError('Another device operation is in progress')
+        try:
+            yield
+        finally:
+            self._device_lock.release()
+
+    @property
+    def device_busy(self) -> bool:
+
+        return self._device_lock.locked()
+
+    def _device_transition(self, operation, callback: OutputCallback) -> None:
+
+        if not self._device_lock.acquire(blocking=False):
+            raise RuntimeError('Another device operation is in progress')
+        finished = threading.Event()
+        completion_lock = threading.Lock()
+
+        def completed(success: bool, output: str) -> None:
+            with completion_lock:
+                if finished.is_set():
+                    return
+                finished.set()
+                self._device_lock.release()
+            callback(success, output)
+
+        try:
+            operation(completed)
+        except Exception:
+            with completion_lock:
+                if not finished.is_set():
+                    finished.set()
+                    self._device_lock.release()
+            raise
+
+    @staticmethod
+    def runtime_identity(snapshot: RuntimeSnapshot) -> tuple:
+
+        return (str(Path(snapshot.config).resolve()), snapshot.pid, snapshot.process_started_at, snapshot.hdc_port)
+
+    def require_runtime(self, expected: RuntimeSnapshot) -> RuntimeSnapshot:
+
+        current = self.runtime_snapshot()
+        if not current.running or self.runtime_identity(current) != self.runtime_identity(expected):
+            raise RuntimeError('The active device changed; refresh its status before continuing')
+        return current
+
+    @contextmanager
+    def device_session(self, expected: RuntimeSnapshot):
+
+        with self.device_access():
+            self.require_runtime(expected)
+            yield
+            self.require_runtime(expected)
+
+    def _start(self, instance: InstanceRecord, callback: OutputCallback,) -> None:
+
+        if self.runtime_snapshot().running:
+            raise RuntimeError('An instance is already running')
 
         self.store.add_activity(
 
@@ -279,16 +354,16 @@ class EmulatorBackend:
 
         def completed(success: bool, output: str,) -> None:
 
-            if success:
-
-                self.store.mark_started(instance.id)
-                self.store.add_activity("success", "Instance started", output, instance.id)
-
+            try:
+                if success:
+                    self.store.mark_started(instance.id)
+                    self.store.add_activity('success', 'Instance started', output, instance.id)
+                else:
+                    self.store.add_activity('error', 'Instance failed to start', output, instance.id)
+            except (OSError, ValueError) as error:
+                callback(False, f'Unable to update instance records: {error}; inspect runtime status')
             else:
-
-                self.store.add_activity("error", "Instance failed to start", output, instance.id)
-
-            callback(success, output)
+                callback(success, output)
 
         self.run_cli(
 
@@ -307,10 +382,14 @@ class EmulatorBackend:
 
             ],
             completed,
+            timeout=120.0,
 
         )
 
-    def stop(self, callback: OutputCallback,) -> None:
+    def _stop(self, callback: OutputCallback, expected_runtime: RuntimeSnapshot | None = None) -> None:
+
+        if expected_runtime is not None:
+            self.require_runtime(expected_runtime)
 
         self._application_manager = None
         self._arkui_inspector = None
@@ -336,16 +415,15 @@ class EmulatorBackend:
 
         def completed(success: bool, output: str,) -> None:
 
-            self.store.add_activity(
+            try:
+                self.store.add_activity('success' if success else 'error',
+                                        'Instance stopped' if success else 'Stop failed', output)
+            except (OSError, ValueError) as error:
+                callback(False, f'Unable to update activity records: {error}; inspect runtime status')
+            else:
+                callback(success, output)
 
-                "success" if success else "error",
-                "Instance stopped" if success else "Stop failed",
-                output,
-
-            )
-            callback(success, output)
-
-        self.run_cli(["stop"], completed)
+        self.run_cli(["stop"], completed, timeout=120.0)
 
     def validate(self, instance: InstanceRecord, callback: OutputCallback,) -> None:
 
