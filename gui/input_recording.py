@@ -16,7 +16,7 @@ from harmony.hdc import connect_hdc, hdc_target, open_hdc_shell, receive_hdc_fil
 # linha. O nome e o caminho são definidos internamente pelo uiRecord.
 RECORD_PATH = "/data/local/tmp/record.csv"
 
-KEYBOARD_ACTIONS = { "back", "home", "power", "keyevent", "inputtext", "text" }
+KEYBOARD_ACTIONS = { "back", "home", "power", "key", "keyevent", "inputtext", "text" }
 
 @dataclass(frozen=True, slots=True)
 class InputEvent:
@@ -249,7 +249,8 @@ class InputRecordingProvider:
             creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
             recorder = subprocess.Popen(
 
-                [str(self.binary), "-t", hdc_target(self.port), "shell", "uitest uiRecord record"],
+                # Evita a resolução síncrona de widgets nos callbacks de toque.
+                [str(self.binary), "-t", hdc_target(self.port), "shell", "uitest uiRecord record point"],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
