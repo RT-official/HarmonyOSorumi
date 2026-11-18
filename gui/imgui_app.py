@@ -29,6 +29,8 @@ from gui.input_recording import InputEvent, RecordingSnapshot
 from gui.imgui_theme import apply_theme, palette
 from gui.kernel_events import KernelEventSnapshot
 from gui.memory_inspector import MAX_DUMP_SIZE, GuestProcess, MemoryMapSnapshot, MemoryRegion
+from gui.mcp_control import ManagerControl
+from gui.mcp_server import McpService
 from gui.network_monitor import NetworkPacket, NetworkSnapshot, NetworkSocket, PacketSnapshot
 from gui.process_explorer import ProcessDetails, ProcessEntry, ProcessSnapshot
 from gui.provisioning import ProvisioningProfile, ProvisioningResult, TELEPORT_RESOLUTION
@@ -327,6 +329,12 @@ class HarmonyEmulatorApp:
         self.syscall_rendered_count = 0
         self.font_regular: Any = None
         self.font_bold: Any = None
+        self.mcp_controller = ManagerControl(self)
+        self.mcp = McpService(self.mcp_controller.handle)
+        self.mcp_port = 18765
+        self.mcp_allow_control = False
+        self.mcp_error = ''
+        self.mcp_close_pending = False
 
         self._reload_data()
         self._request_status(force=True)
@@ -459,12 +467,17 @@ class HarmonyEmulatorApp:
 
     def _before_exit(self,) -> None:
 
+        try:
+            self.mcp.stop()
+        except RuntimeError:
+            pass
         self.backend.shutdown()
         self.events = queue.SimpleQueue()
 
     def render(self,) -> None:
 
         self._drain_events()
+        self.mcp.bridge.drain()
         self._refresh_harmony_logs()
         self._poll_network_capture()
         self._poll_http_proxy()
@@ -1576,6 +1589,8 @@ class HarmonyEmulatorApp:
 
         imgui.end_child()
         imgui.spacing()
+        self._render_mcp_settings()
+        imgui.spacing()
         self._ensure_diagnostics()
         imgui.begin_child("runtime-diagnostics", (0.0, 0.0), imgui.ChildFlags_.borders)
         self._section_header("Runtime diagnostics")
@@ -1610,6 +1625,47 @@ class HarmonyEmulatorApp:
 
             imgui.end_table()
 
+        imgui.end_child()
+
+    def _render_mcp_settings(self) -> None:
+
+        service = self.mcp
+        imgui.begin_child('local-mcp-settings', (0.0, 180.0), imgui.ChildFlags_.borders)
+        self._section_header('Model Context Protocol')
+        changed, enabled = imgui.checkbox('Enable local MCP', service.active)
+        if changed:
+            self.mcp_error = ''
+            try:
+                if enabled:
+                    service.start(self.mcp_port, self.mcp_allow_control)
+                else:
+                    service.stop()
+                self.store.add_activity('info', 'Local MCP', 'Enabled' if enabled else 'Disabled')
+            except (OSError, RuntimeError, ValueError) as error:
+                self.mcp_error = str(error)
+        imgui.same_line()
+        _, self.mcp_allow_control = imgui.checkbox('Allow GUI control', self.mcp_allow_control)
+        service.bridge.control_enabled = self.mcp_allow_control
+        imgui.same_line()
+        imgui.text_colored(palette(self.dark)['muted'], service.state)
+        imgui.begin_disabled(service.active)
+        imgui.set_next_item_width(130.0)
+        _, self.mcp_port = imgui.input_int('Local port', self.mcp_port, 0, 0)
+        imgui.end_disabled()
+        imgui.same_line()
+        imgui.text(service.endpoint)
+        imgui.begin_disabled(not service.active)
+        if imgui.button(f'{fa.ICON_FA_COPY}  Copy endpoint'):
+            imgui.set_clipboard_text(service.endpoint)
+        imgui.same_line()
+        if imgui.button(f'{fa.ICON_FA_KEY}  Copy token'):
+            imgui.set_clipboard_text(service.token)
+        imgui.end_disabled()
+        error = self.mcp_error or service.error
+        if error:
+            imgui.push_style_color(imgui.Col_.text, palette(self.dark)['error'])
+            imgui.text_wrapped(error)
+            imgui.pop_style_color()
         imgui.end_child()
 
     def _save_settings(self,) -> None:
@@ -2579,6 +2635,7 @@ class HarmonyEmulatorApp:
 
     def _open_modal(self, name: str, payload: Any = None,) -> None:
 
+        self.mcp_close_pending = False
         self.modal_name = name
         self.modal_payload = payload
         self.modal_pending = True
@@ -2658,6 +2715,12 @@ class HarmonyEmulatorApp:
             imgui.WindowFlags_.no_collapse,
 
         )
+
+        if visible and self.mcp_close_pending and name == 'Research Tool':
+            self.mcp_close_pending = False
+            self._close_modal()
+            imgui.end_popup()
+            return False
 
         if opened is False:
 
