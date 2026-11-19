@@ -92,6 +92,7 @@ class EmulatorBackend:
         self._http_proxy = HttpProxyProvider(self.root)
         self._http_proxy_runtime: RuntimeSnapshot | None = None
         self._input_recording: InputRecordingProvider | None = None
+        self._input_recording_runtime: RuntimeSnapshot | None = None
         self._kernel_events: KernelEventProvider | None = None
         self._memory_inspector: MemoryInspectorProvider | None = None
         self._network_monitor: NetworkMonitorProvider | None = None
@@ -100,6 +101,7 @@ class EmulatorBackend:
         self._qemu_devices: QemuDeviceProvider | None = None
         self._research_workspace = ResearchWorkspace(self.root)
         self._screen_recording = ScreenRecordingProvider(self.root)
+        self._screen_recording_runtime: RuntimeSnapshot | None = None
         self._syscall_trace: TracefsProvider | None = None
         self._harmony_logs_runtime: RuntimeSnapshot | None = None
         self._syscall_trace_runtime: RuntimeSnapshot | None = None
@@ -1051,15 +1053,26 @@ class EmulatorBackend:
 
     def start_input_recording(self, on_change: Callable[[], None],) -> None:
 
+        expected = self.runtime_snapshot()
         self.input_recording(on_change).start()
+        self._input_recording_runtime = expected
 
-    def input_recording_snapshot(self,) -> RecordingSnapshot:
+    def input_recording_snapshot(self, *, expected_runtime: RuntimeSnapshot | None = None) -> RecordingSnapshot:
+
+        if expected_runtime is not None:
+            self.require_runtime(expected_runtime)
 
         if self._input_recording is None:
 
             return RecordingSnapshot("Stopped", (), 0.0, "")
 
-        return self._input_recording.snapshot()
+        snapshot = self._input_recording.snapshot()
+        if expected_runtime is not None and (snapshot.events or snapshot.started_at or snapshot.state != 'Stopped') and (
+            self._input_recording_runtime is None
+            or self.runtime_identity(self._input_recording_runtime) != self.runtime_identity(expected_runtime)
+        ):
+            raise RuntimeError('Input recording belongs to another runtime; start a new recording through the GUI')
+        return snapshot
 
     def stop_input_recording(self,) -> None:
 
@@ -1098,11 +1111,21 @@ class EmulatorBackend:
 
         self._screen_recording.on_change = on_change
 
-        return self._screen_recording.start(snapshot.pid, fps)
+        path = self._screen_recording.start(snapshot.pid, fps)
+        self._screen_recording_runtime = snapshot
+        return path
 
-    def screen_recording_snapshot(self,) -> ScreenRecordingSnapshot:
+    def screen_recording_snapshot(self, *, expected_runtime: RuntimeSnapshot | None = None) -> ScreenRecordingSnapshot:
 
-        return self._screen_recording.snapshot()
+        if expected_runtime is not None:
+            self.require_runtime(expected_runtime)
+        snapshot = self._screen_recording.snapshot()
+        if expected_runtime is not None and (snapshot.path is not None or snapshot.started_at or snapshot.state != 'Stopped') and (
+            self._screen_recording_runtime is None
+            or self.runtime_identity(self._screen_recording_runtime) != self.runtime_identity(expected_runtime)
+        ):
+            raise RuntimeError('Screen recording belongs to another runtime; start a new recording through the GUI')
+        return snapshot
 
     def stop_screen_recording(self,) -> Path | None:
 

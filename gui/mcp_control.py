@@ -24,7 +24,7 @@ GUEST_ACTIONS = frozenset({'runtime', 'start-instance', 'stop-instance', 'captur
                            'start-logs', 'start-syscalls', 'start-kernel-events', 'control-capture',
                            'research-packets', 'start-network', 'control-network', 'research-crashes', 'research-crash-report',
                            'research-http-flows', 'research-http-flow', 'research-qemu-devices', 'research-qemu-device',
-                           'research-snapshots', 'research-snapshot-info'})
+                           'research-snapshots', 'research-snapshot-info', 'research-recording-state', 'research-input-events'})
 
 
 @dataclass
@@ -255,7 +255,8 @@ class ManagerControl:
                       'research-crashes': 'crashes', 'research-crash-report': 'crash-report',
                       'research-http-flows': 'http-flows', 'research-http-flow': 'http-flow',
                       'research-qemu-devices': 'qemu-devices', 'research-qemu-device': 'qemu-device',
-                      'research-snapshots': 'snapshots', 'research-snapshot-info': 'snapshot-info'}
+                      'research-snapshots': 'snapshots', 'research-snapshot-info': 'snapshot-info',
+                      'research-recording-state': 'recording-state', 'research-input-events': 'input-events'}
         options = {key: value for key, value in arguments.items() if key != 'instance_id'}
         return self.guest.submit(operations[action], identifier, **options)
 

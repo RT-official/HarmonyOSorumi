@@ -300,6 +300,17 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
         """Read bounded metadata from a recent checkpoint inventory. Does not inspect guest memory or change VM state."""
         return await bridge.request('research-snapshot-info', {'instance_id': instance_id, 'snapshot_id': snapshot_id, 'checkpoint_id': checkpoint_id})
 
+    @server.tool(annotations=read)
+    async def research_get_recording_state(instance_id: str) -> dict[str, Any]:
+        """Read input/screen recording state asynchronously, excluding host file paths. Stale-runtime recordings are unavailable."""
+        return await bridge.request('research-recording-state', {'instance_id': instance_id})
+
+    @server.tool(annotations=read)
+    async def research_get_input_events(instance_id: str, query: str = '',
+                                       mode: Literal['Touch and keyboard', 'Touch only', 'Keyboard only'] = 'Touch and keyboard') -> dict[str, Any]:
+        """Snapshot normalized recorded input asynchronously. Excludes raw data and does not replay or inject events."""
+        return await bridge.request('research-input-events', {'instance_id': instance_id, 'query': query, 'mode': mode})
+
     @server.resource('kurumi://manager/state')
     async def manager_state() -> dict[str, Any]:
         """Current manager state."""

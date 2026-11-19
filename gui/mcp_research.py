@@ -24,7 +24,7 @@ from gui.qemu_devices import MAX_DEVICE_DETAILS
 RESEARCH_ACTIONS = frozenset({'processes', 'process-details', 'applications', 'application-details',
                               'files', 'memory-maps', 'sockets', 'properties', 'logs', 'syscalls', 'kernel-events', 'packets',
                               'crashes', 'crash-report', 'http-flows', 'http-flow', 'qemu-devices', 'qemu-device',
-                              'snapshots', 'snapshot-info'})
+                              'snapshots', 'snapshot-info', 'recording-state', 'input-events'})
 MAX_PAGE_BYTES = 65_536
 MAX_EVENT_ROWS = 10_000
 PACKET_PROTOCOLS = ('All protocols', 'TLS', 'QUIC', 'TCP', 'UDP', 'ICMP', 'ICMPv6', 'ARP')
@@ -139,6 +139,8 @@ class ResearchQueries:
                 value = arguments.get(key)
                 if not isinstance(value, str) or len(value) != 32 or any(char not in '0123456789abcdef' for char in value):
                     raise ValueError('Use snapshot_id and checkpoint_id from a recent snapshot inventory')
+        if action == 'input-events' and arguments.get('mode', 'Touch and keyboard') not in RESEARCH_TOOL_BY_KEY['recording'].options:
+            raise ValueError('Unsupported input event mode')
 
     @staticmethod
     def _http_metadata(flow) -> dict:
@@ -189,7 +191,41 @@ class ResearchQueries:
         flow_ids, proxy_session = frozenset(), ''
         device_details = {}
         checkpoints = {}
-        if action == 'snapshots':
+        if action == 'recording-state':
+            rows = []
+            for kind, getter in (('input', self.backend.input_recording_snapshot), ('screen', self.backend.screen_recording_snapshot)):
+                try:
+                    state = getter(expected_runtime=expected)
+                except RuntimeError as error:
+                    self.backend.require_runtime(expected)
+                    rows.append(bounded_row({'kind': kind, 'available': False, 'state': 'Unavailable', 'error': str(error)}))
+                    continue
+                row = {'kind': kind, 'available': True, 'state': state.state, 'error': state.error}
+                if kind == 'input':
+                    row.update(retained_events=len(state.events),
+                               active_elapsed_seconds=state.elapsed if state.state in {'Starting', 'Running', 'Stopping'} else None)
+                else:
+                    row.update(duration_seconds=state.elapsed, frames=state.frames, fps=state.fps, size=state.size)
+                rows.append(bounded_row(row))
+            sections = {'entries': tuple(rows)}
+            metadata.update(scope='Read-only provider state; no recording, replay or file transfer is started')
+            snapshot = None
+        elif action == 'input-events':
+            snapshot = self.backend.input_recording_snapshot(expected_runtime=expected)
+            mode = arguments.get('mode', 'Touch and keyboard')
+            matches = [item for item in snapshot.events if item.matches(query, mode)]
+            sections = {'entries': tuple(bounded_row({
+                'sequence': item.sequence, 'kind': item.kind, 'action': item.action,
+                'start_x': item.start_x, 'start_y': item.start_y, 'end_x': item.end_x, 'end_y': item.end_y,
+                'duration_ms': item.duration_ms, 'state': item.state,
+            }) for item in matches[-MAX_EVENT_ROWS:])}
+            metadata.update(mode=mode, state=snapshot.state, error=snapshot.error[:512],
+                            retained=len(snapshot.events), matched=len(matches),
+                            window_omitted=max(0, len(matches) - MAX_EVENT_ROWS), loss_statistics_available=False,
+                            order='Provider sequence order within the latest matching window',
+                            persistence='The provider reads recorded events after uiRecord stops; an empty active buffer is not proof of no input',
+                            scope='Normalized input events only; raw recording data and replay commands are excluded')
+        elif action == 'snapshots':
             snapshot = self.backend.snapshot_provider(identifier, require_hdc=False).snapshots(timeout=5.0)
             if len(snapshot) > 1000:
                 raise RuntimeError('Snapshot inventory exceeds the MCP limit of 1,000 entries')
@@ -487,7 +523,7 @@ class ResearchQueries:
             while len(self._records) >= 6:
                 self._records.popitem(last=False)
             self._records[record_id] = record
-        update = None if action in {'logs', 'syscalls', 'kernel-events', 'packets', 'http-flows', 'http-flow', 'qemu-device', 'snapshot-info'} else ResearchUpdate(action, snapshot)
+        update = None if action in {'logs', 'syscalls', 'kernel-events', 'packets', 'http-flows', 'http-flow', 'qemu-device', 'snapshot-info', 'recording-state', 'input-events'} else ResearchUpdate(action, snapshot)
         return self.page(record_id, identifier, next(iter(sections))), update
 
     def record(self, record_id: str, identifier: str) -> ResearchRecord:
