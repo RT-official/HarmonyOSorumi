@@ -289,6 +289,17 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
         """Read cached device details from a recent inventory. Does not issue new QMP commands or alter devices."""
         return await bridge.request('research-qemu-device', {'instance_id': instance_id, 'snapshot_id': snapshot_id, 'device_id': device_id})
 
+    @server.tool(annotations=read)
+    async def research_list_snapshots(instance_id: str, query: str = '',
+                                      view: Literal['All snapshots', 'Ready', 'Creating', 'Invalid'] = 'All snapshots') -> dict[str, Any]:
+        """List QEMU checkpoints asynchronously through a fixed info query. Does not create, restore or delete snapshots."""
+        return await bridge.request('research-snapshots', {'instance_id': instance_id, 'query': query, 'view': view})
+
+    @server.tool(annotations=read)
+    async def research_get_snapshot_info(instance_id: str, snapshot_id: str, checkpoint_id: str) -> dict[str, Any]:
+        """Read bounded metadata from a recent checkpoint inventory. Does not inspect guest memory or change VM state."""
+        return await bridge.request('research-snapshot-info', {'instance_id': instance_id, 'snapshot_id': snapshot_id, 'checkpoint_id': checkpoint_id})
+
     @server.resource('kurumi://manager/state')
     async def manager_state() -> dict[str, Any]:
         """Current manager state."""

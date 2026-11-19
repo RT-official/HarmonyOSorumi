@@ -87,9 +87,9 @@ class SnapshotProvider:
         self.hdc_port = hdc_port
         self.config = config
 
-    def snapshots(self) -> tuple[SnapshotEntry, ...]:
+    def snapshots(self, *, timeout: float = SNAPSHOT_TIMEOUT_SECONDS) -> tuple[SnapshotEntry, ...]:
         metadata = self._metadata()
-        with QmpClient(self.qmp_port, timeout=SNAPSHOT_TIMEOUT_SECONDS) as qmp:
+        with QmpClient(self.qmp_port, timeout=timeout) as qmp:
             output = qmp.hmp("info snapshots")
         entries: list[SnapshotEntry] = []
         for match in SNAPSHOT_LINE_PATTERN.finditer(output):

@@ -23,7 +23,8 @@ from gui.qemu_devices import MAX_DEVICE_DETAILS
 
 RESEARCH_ACTIONS = frozenset({'processes', 'process-details', 'applications', 'application-details',
                               'files', 'memory-maps', 'sockets', 'properties', 'logs', 'syscalls', 'kernel-events', 'packets',
-                              'crashes', 'crash-report', 'http-flows', 'http-flow', 'qemu-devices', 'qemu-device'})
+                              'crashes', 'crash-report', 'http-flows', 'http-flow', 'qemu-devices', 'qemu-device',
+                              'snapshots', 'snapshot-info'})
 MAX_PAGE_BYTES = 65_536
 MAX_EVENT_ROWS = 10_000
 PACKET_PROTOCOLS = ('All protocols', 'TLS', 'QUIC', 'TCP', 'UDP', 'ICMP', 'ICMPv6', 'ARP')
@@ -50,6 +51,7 @@ class ResearchRecord:
     flow_ids: frozenset[str] = frozenset()
     proxy_session: str = ''
     device_details: dict[str, tuple[dict, str]] = field(default_factory=dict)
+    checkpoints: dict[str, dict] = field(default_factory=dict)
 
 
 def bounded_row(values: dict[str, Any]) -> dict[str, Any]:
@@ -79,7 +81,7 @@ class ResearchQueries:
         query = arguments.get('query', '')
         if not isinstance(query, str) or len(query) > 512 or '\x00' in query:
             raise ValueError('Research query must be at most 512 characters without null characters')
-        if action in {'processes', 'applications', 'files', 'memory-maps', 'sockets', 'properties', 'crashes', 'http-flows', 'qemu-devices'}:
+        if action in {'processes', 'applications', 'files', 'memory-maps', 'sockets', 'properties', 'crashes', 'http-flows', 'qemu-devices', 'snapshots'}:
             key = {'files': 'filesystem', 'memory-maps': 'memory', 'sockets': 'network', 'http-flows': 'http-proxy'}.get(action, action)
             default = RESEARCH_TOOL_BY_KEY[key].options[0]
             if arguments.get('view', default) not in RESEARCH_TOOL_BY_KEY[key].options:
@@ -132,6 +134,11 @@ class ResearchQueries:
                 value = arguments.get(key)
                 if not isinstance(value, str) or len(value) != 32 or any(char not in '0123456789abcdef' for char in value):
                     raise ValueError('Use snapshot_id and device_id from a recent QEMU inventory')
+        if action == 'snapshot-info':
+            for key in ('snapshot_id', 'checkpoint_id'):
+                value = arguments.get(key)
+                if not isinstance(value, str) or len(value) != 32 or any(char not in '0123456789abcdef' for char in value):
+                    raise ValueError('Use snapshot_id and checkpoint_id from a recent snapshot inventory')
 
     @staticmethod
     def _http_metadata(flow) -> dict:
@@ -181,7 +188,40 @@ class ResearchQueries:
         artifacts = {}
         flow_ids, proxy_session = frozenset(), ''
         device_details = {}
-        if action == 'qemu-devices':
+        checkpoints = {}
+        if action == 'snapshots':
+            snapshot = self.backend.snapshot_provider(identifier, require_hdc=False).snapshots(timeout=5.0)
+            if len(snapshot) > 1000:
+                raise RuntimeError('Snapshot inventory exceeds the MCP limit of 1,000 entries')
+            view = arguments.get('view', 'All snapshots')
+            rows = []
+            for item in snapshot:
+                if item.matches(query, view):
+                    checkpoint_id = uuid4().hex
+                    values = asdict(item)
+                    description = item.description.encode('utf-8')
+                    values['description'] = description[:65_536].decode('utf-8', errors='ignore')
+                    values['description_truncated'] = len(description) > 65_536
+                    checkpoints[checkpoint_id] = values
+                    rows.append({'checkpoint_id': checkpoint_id, **bounded_row(asdict(item))})
+            sections = {'entries': tuple(rows)}
+            metadata.update(view=view, source_total=len(snapshot), query_timeout_seconds=5,
+                            scope='QEMU snapshot inventory; Ready is a provider label, not an integrity or restore validation',
+                            size_format='Provider formatted size, not a parsed byte count', clock_basis='QEMU-reported VM clock')
+        elif action == 'snapshot-info':
+            record = self.record(arguments['snapshot_id'], identifier)
+            values = record.checkpoints.get(arguments['checkpoint_id']) if record.kind == 'snapshots' else None
+            if values is None:
+                raise ValueError('Checkpoint was not found in this inventory; list snapshots again')
+            description = values['description']
+            metadata.update(bounded_row({key: value for key, value in values.items() if key != 'description'}))
+            metadata.update(observed_at=record.metadata['captured_at'], description_utf8_bytes=len(description.encode('utf-8')),
+                            scope='Cached checkpoint metadata; no QMP mutation or successful-restore guarantee',
+                            offset_basis='Unicode characters in description, not byte offsets')
+            sections = {'text': tuple({'offset': offset, 'text': description[offset:offset + 512]}
+                                     for offset in range(0, len(description), 512))}
+            snapshot = None
+        elif action == 'qemu-devices':
             snapshot = self.backend.inspect_qemu_devices()
             if len(snapshot.devices) > 256:
                 raise RuntimeError('QEMU inventory exceeds the MCP limit of 256 devices')
@@ -442,12 +482,12 @@ class ResearchQueries:
         record_id = uuid4().hex
         record = ResearchRecord(identifier, expected, action, sections, metadata, time.monotonic() + 120,
                                 artifacts=artifacts, flow_ids=flow_ids, proxy_session=proxy_session,
-                                device_details=device_details)
+                                device_details=device_details, checkpoints=checkpoints)
         with self._lock:
             while len(self._records) >= 6:
                 self._records.popitem(last=False)
             self._records[record_id] = record
-        update = None if action in {'logs', 'syscalls', 'kernel-events', 'packets', 'http-flows', 'http-flow', 'qemu-device'} else ResearchUpdate(action, snapshot)
+        update = None if action in {'logs', 'syscalls', 'kernel-events', 'packets', 'http-flows', 'http-flow', 'qemu-device', 'snapshot-info'} else ResearchUpdate(action, snapshot)
         return self.page(record_id, identifier, next(iter(sections))), update
 
     def record(self, record_id: str, identifier: str) -> ResearchRecord:

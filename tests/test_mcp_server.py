@@ -169,6 +169,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                         'research_list_crashes', 'research_get_crash_report',
                         'research_list_http_flows', 'research_get_http_flow',
                         'research_list_qemu_devices', 'research_get_qemu_device',
+                        'research_list_snapshots', 'research_get_snapshot_info',
                     })
                     self.assertEqual(len((await client.list_resources()).resources), 3)
                     state = await client.call_tool('manager_get_state', {})
@@ -458,6 +459,40 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(self.calls[-1][0], action)
                     count = len(self.calls)
                     invalid = await client.call_tool('research_get_qemu_device', {'instance_id': 'test', 'command': 'stop'})
+                    self.assertTrue(invalid.isError)
+                    self.assertEqual(len(self.calls), count)
+
+
+    async def test_snapshot_tools_require_guest_permission_and_exclude_mutations(self):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        queries = [
+            ('research_list_snapshots', {'instance_id': 'test', 'view': 'Ready'}, 'research-snapshots'),
+            ('research_get_snapshot_info', {'instance_id': 'test', 'snapshot_id': 'a' * 32,
+                                            'checkpoint_id': 'b' * 32}, 'research-snapshot-info'),
+        ]
+        self.service.bridge.control_enabled = True
+        async with self.client() as http:
+            async with streamable_http_client(self.service.endpoint, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+                    self.assertEqual(set(tools['research_get_snapshot_info'].inputSchema['properties']),
+                                     {'instance_id', 'snapshot_id', 'checkpoint_id'})
+                    self.assertEqual({name for name in tools if 'snapshot' in name},
+                                     {'research_list_snapshots', 'research_get_snapshot_info'})
+                    for name, arguments, action in queries:
+                        self.assertTrue(tools[name].annotations.readOnlyHint)
+                        self.assertTrue((await client.call_tool(name, arguments)).isError)
+                    self.assertEqual(self.calls, [])
+                    self.service.bridge.guest_enabled = True
+                    self.service.bridge.control_enabled = False
+                    for name, arguments, action in queries:
+                        self.assertFalse((await client.call_tool(name, arguments)).isError)
+                        self.assertEqual(self.calls[-1][0], action)
+                    count = len(self.calls)
+                    invalid = await client.call_tool('research_get_snapshot_info',
+                                                     {'instance_id': 'test', 'command': 'loadvm checkpoint'})
                     self.assertTrue(invalid.isError)
                     self.assertEqual(len(self.calls), count)
 

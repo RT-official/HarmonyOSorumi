@@ -1131,7 +1131,7 @@ class EmulatorBackend:
         with self.device_access():
             self.snapshot_provider(instance_id).delete(snapshot)
 
-    def snapshot_provider(self, instance_id: str,) -> SnapshotProvider:
+    def snapshot_provider(self, instance_id: str, *, require_hdc: bool = True) -> SnapshotProvider:
 
         snapshot = self.runtime_snapshot()
 
@@ -1139,7 +1139,7 @@ class EmulatorBackend:
 
             raise RuntimeError("Start the HarmonyOS instance before managing snapshots")
 
-        if not self.hdc_binary.is_file():
+        if require_hdc and not self.hdc_binary.is_file():
 
             raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
 
