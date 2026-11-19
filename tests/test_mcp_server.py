@@ -167,6 +167,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                         'research_control_capture',
                         'research_start_network_capture', 'research_control_network_capture', 'research_get_network_packets',
                         'research_list_crashes', 'research_get_crash_report',
+                        'research_list_http_flows', 'research_get_http_flow',
                     })
                     self.assertEqual(len((await client.list_resources()).resources), 3)
                     state = await client.call_tool('manager_get_state', {})
@@ -392,6 +393,40 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                     count = len(self.calls)
                     invalid = await client.call_tool('research_get_crash_report', {
                         'instance_id': 'test', 'remote_path': '/etc/passwd'})
+                    self.assertTrue(invalid.isError)
+                    self.assertEqual(len(self.calls), count)
+
+    async def test_http_reads_require_guest_access_and_keep_previews_opt_in(self):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        queries = [
+            ('research_list_http_flows', {'instance_id': 'test', 'view': 'HTTPS'}, 'research-http-flows'),
+            ('research_get_http_flow', {'instance_id': 'test', 'snapshot_id': 'a' * 32,
+                                        'flow_id': 'flow-1'}, 'research-http-flow'),
+        ]
+        self.service.bridge.control_enabled = True
+        async with self.client() as http:
+            async with streamable_http_client(self.service.endpoint, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+                    for name, arguments, action in queries:
+                        self.assertTrue(tools[name].annotations.readOnlyHint)
+                        self.assertTrue((await client.call_tool(name, arguments)).isError)
+                    self.assertEqual(self.calls, [])
+                    self.service.bridge.guest_enabled = True
+                    self.service.bridge.control_enabled = False
+                    for name, arguments, action in queries:
+                        self.assertFalse((await client.call_tool(name, arguments)).isError)
+                        self.assertEqual(self.calls[-1][0], action)
+                    self.assertFalse(self.calls[-1][1]['include_bodies'])
+                    self.assertFalse(self.calls[-1][1]['include_sensitive_headers'])
+                    arguments = {**queries[1][1], 'include_bodies': True, 'include_sensitive_headers': True}
+                    self.assertFalse((await client.call_tool('research_get_http_flow', arguments)).isError)
+                    self.assertTrue(self.calls[-1][1]['include_bodies'])
+                    self.assertTrue(self.calls[-1][1]['include_sensitive_headers'])
+                    count = len(self.calls)
+                    invalid = await client.call_tool('research_list_http_flows', {'instance_id': 'test', 'view': 'Start proxy'})
                     self.assertTrue(invalid.isError)
                     self.assertEqual(len(self.calls), count)
 

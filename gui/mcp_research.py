@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+import base64
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 import json
@@ -21,10 +22,13 @@ from gui.crash_analyzer import CrashArtifact, CRASH_ROOTS, MAX_ARTIFACTS, MAX_PR
 
 RESEARCH_ACTIONS = frozenset({'processes', 'process-details', 'applications', 'application-details',
                               'files', 'memory-maps', 'sockets', 'properties', 'logs', 'syscalls', 'kernel-events', 'packets',
-                              'crashes', 'crash-report'})
+                              'crashes', 'crash-report', 'http-flows', 'http-flow'})
 MAX_PAGE_BYTES = 65_536
 MAX_EVENT_ROWS = 10_000
 PACKET_PROTOCOLS = ('All protocols', 'TLS', 'QUIC', 'TCP', 'UDP', 'ICMP', 'ICMPv6', 'ARP')
+HTTP_BODY_LIMIT = 65_536
+SENSITIVE_HEADERS = frozenset({'authorization', 'proxy-authorization', 'cookie', 'set-cookie',
+                               'x-api-key', 'api-key', 'x-auth-token', 'x-csrf-token'})
 
 
 @dataclass(frozen=True)
@@ -42,6 +46,8 @@ class ResearchRecord:
     metadata: dict[str, Any]
     expires_at: float
     artifacts: dict[str, CrashArtifact] = field(default_factory=dict)
+    flow_ids: frozenset[str] = frozenset()
+    proxy_session: str = ''
 
 
 def bounded_row(values: dict[str, Any]) -> dict[str, Any]:
@@ -71,8 +77,8 @@ class ResearchQueries:
         query = arguments.get('query', '')
         if not isinstance(query, str) or len(query) > 512 or '\x00' in query:
             raise ValueError('Research query must be at most 512 characters without null characters')
-        if action in {'processes', 'applications', 'files', 'memory-maps', 'sockets', 'properties', 'crashes'}:
-            key = {'files': 'filesystem', 'memory-maps': 'memory', 'sockets': 'network'}.get(action, action)
+        if action in {'processes', 'applications', 'files', 'memory-maps', 'sockets', 'properties', 'crashes', 'http-flows'}:
+            key = {'files': 'filesystem', 'memory-maps': 'memory', 'sockets': 'network', 'http-flows': 'http-proxy'}.get(action, action)
             default = RESEARCH_TOOL_BY_KEY[key].options[0]
             if arguments.get('view', default) not in RESEARCH_TOOL_BY_KEY[key].options:
                 raise ValueError('Unsupported Research view')
@@ -109,6 +115,49 @@ class ResearchQueries:
                 value = arguments.get(key)
                 if not isinstance(value, str) or len(value) != 32 or any(char not in '0123456789abcdef' for char in value):
                     raise ValueError('Use snapshot_id and artifact_id from a recent crash listing')
+        if action == 'http-flow':
+            snapshot_id = arguments.get('snapshot_id')
+            flow_id = arguments.get('flow_id')
+            if not isinstance(snapshot_id, str) or len(snapshot_id) != 32 or any(char not in '0123456789abcdef' for char in snapshot_id):
+                raise ValueError('Use snapshot_id from a recent HTTP flow listing')
+            if not isinstance(flow_id, str) or not 1 <= len(flow_id) <= 256 or any(ord(char) < 32 for char in flow_id):
+                raise ValueError('Use flow_id from the selected flow listing')
+            for key in ('include_bodies', 'include_sensitive_headers'):
+                if type(arguments.get(key, False)) is not bool:
+                    raise ValueError(f'{key} must be a boolean')
+
+    @staticmethod
+    def _http_metadata(flow) -> dict:
+        return bounded_row({
+            'flow_id': flow.id, 'started': flow.started, 'completed': flow.completed, 'method': flow.method,
+            'scheme': flow.scheme, 'host': flow.host, 'port': flow.port, 'path': flow.path, 'url': flow.url,
+            'http_version': flow.http_version, 'status': flow.status, 'reason': flow.reason,
+            'duration_ms': flow.duration_ms, 'content_type': flow.content_type,
+            'request_size': flow.request_size, 'response_size': flow.response_size,
+            'request_truncated': flow.request_truncated, 'response_truncated': flow.response_truncated,
+            'client': flow.client, 'server': flow.server, 'error': flow.error,
+        })
+
+    @staticmethod
+    def _http_body(body: bytes, headers, provider_truncated: bool, included: bool) -> tuple[tuple[dict, ...], dict]:
+        metadata = {'included': included, 'provider_retained_bytes': len(body),
+                    'provider_truncated': provider_truncated, 'limit_bytes': HTTP_BODY_LIMIT}
+        if not included:
+            return (), metadata
+        preview = body[:HTTP_BODY_LIMIT]
+        content_encoding = next((value for key, value in headers if key.casefold() == 'content-encoding'), '')
+        try:
+            if content_encoding and content_encoding.strip().casefold() != 'identity':
+                raise UnicodeError('Encoded HTTP body')
+            text = preview.decode('utf-8')
+            encoding = 'utf-8'
+        except UnicodeError:
+            text = base64.b64encode(preview).decode('ascii')
+            encoding = 'base64'
+        metadata.update(encoding=encoding, content_encoding=content_encoding[:512], preview_bytes=len(preview),
+                        preview_truncated=provider_truncated or len(body) > HTTP_BODY_LIMIT,
+                        offset_basis='Characters in returned text, not original body byte offsets')
+        return tuple({'offset': offset, 'text': text[offset:offset + 512]} for offset in range(0, len(text), 512)), metadata
 
     @staticmethod
     def _validate_artifact(artifact: CrashArtifact) -> None:
@@ -123,7 +172,44 @@ class ResearchQueries:
         query = arguments.get('query', '')
         metadata: dict[str, Any] = {'query': query}
         artifacts = {}
-        if action == 'crashes':
+        flow_ids, proxy_session = frozenset(), ''
+        if action == 'http-flows':
+            snapshot = self.backend.http_proxy_snapshot(expected_runtime=expected)
+            view = arguments.get('view', 'All traffic')
+            flows = tuple(flow for flow in snapshot.flows if flow.matches(query, view))
+            sections = {'entries': tuple(self._http_metadata(flow) for flow in flows)}
+            flow_ids, proxy_session = frozenset(flow.id for flow in flows), snapshot.session_path
+            metadata.update(view=view, source_total=len(snapshot.flows), running=snapshot.running,
+                            guest_routed=snapshot.guest_routed, error=snapshot.error[:512],
+                            bytes_sent=snapshot.bytes_sent, bytes_received=snapshot.bytes_received,
+                            timestamp_basis='Provider Unix time seconds', order='Newest to oldest',
+                            scope='Observed proxy flows, not all guest traffic; list excludes headers and bodies')
+        elif action == 'http-flow':
+            record = self.record(arguments['snapshot_id'], identifier)
+            if record.kind != 'http-flows' or arguments['flow_id'] not in record.flow_ids:
+                raise ValueError('Flow was not found in this listing; collect HTTP flows again')
+            snapshot = self.backend.http_proxy_snapshot(expected_runtime=expected)
+            if snapshot.session_path != record.proxy_session:
+                raise RuntimeError('HTTP proxy session changed; collect flows again')
+            flow = next((item for item in snapshot.flows if item.id == arguments['flow_id']), None)
+            if flow is None:
+                raise ValueError('Flow was cleared or evicted; collect HTTP flows again')
+            metadata.update(self._http_metadata(flow))
+            include_sensitive = arguments.get('include_sensitive_headers', False)
+            include_bodies = arguments.get('include_bodies', False)
+            sections = {}
+            metadata['sensitive_headers_included'] = include_sensitive
+            for side in ('request', 'response'):
+                headers = getattr(flow, f'{side}_headers')
+                sections[f'{side}_headers'] = tuple(bounded_row({
+                    'name': name, 'value': value if include_sensitive or name.casefold() not in SENSITIVE_HEADERS else '[redacted]',
+                    'redacted': not include_sensitive and name.casefold() in SENSITIVE_HEADERS,
+                }) for name, value in headers[:256])
+                metadata[f'{side}_headers_omitted'] = max(0, len(headers) - 256)
+                sections[f'{side}_body'], metadata[f'{side}_body'] = self._http_body(
+                    getattr(flow, f'{side}_body'), headers, getattr(flow, f'{side}_truncated'), include_bodies)
+            metadata['scope'] = 'Read-only flow detail; bodies and URLs may contain secrets even when sensitive headers are redacted'
+        elif action == 'crashes':
             snapshot = self.backend.crash_analyzer().scan()
             if len(snapshot.artifacts) > MAX_ARTIFACTS:
                 raise RuntimeError('Crash index exceeded the provider limit')
@@ -313,12 +399,12 @@ class ResearchQueries:
         metadata['captured_at'] = datetime.now(timezone.utc).isoformat()
         record_id = uuid4().hex
         record = ResearchRecord(identifier, expected, action, sections, metadata, time.monotonic() + 120,
-                                artifacts=artifacts)
+                                artifacts=artifacts, flow_ids=flow_ids, proxy_session=proxy_session)
         with self._lock:
             while len(self._records) >= 6:
                 self._records.popitem(last=False)
             self._records[record_id] = record
-        update = None if action in {'logs', 'syscalls', 'kernel-events', 'packets'} else ResearchUpdate(action, snapshot)
+        update = None if action in {'logs', 'syscalls', 'kernel-events', 'packets', 'http-flows', 'http-flow'} else ResearchUpdate(action, snapshot)
         return self.page(record_id, identifier, next(iter(sections))), update
 
     def record(self, record_id: str, identifier: str) -> ResearchRecord:

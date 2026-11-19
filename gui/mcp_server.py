@@ -264,6 +264,20 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
         """Read a bounded crash preview from a recent listing asynchronously. Arbitrary paths and host exports are not accepted."""
         return await bridge.request('research-crash-report', {'instance_id': instance_id, 'snapshot_id': snapshot_id, 'artifact_id': artifact_id})
 
+    @server.tool(annotations=read)
+    async def research_list_http_flows(instance_id: str, query: str = '',
+                                      view: Literal['All traffic', 'HTTP', 'HTTPS'] = 'All traffic') -> dict[str, Any]:
+        """Read existing proxy flow metadata asynchronously. Does not start the proxy or expose headers and bodies."""
+        return await bridge.request('research-http-flows', {'instance_id': instance_id, 'query': query, 'view': view})
+
+    @server.tool(annotations=read)
+    async def research_get_http_flow(instance_id: str, snapshot_id: str, flow_id: str,
+                                     include_bodies: bool = False, include_sensitive_headers: bool = False) -> dict[str, Any]:
+        """Read listed flow details asynchronously. Bodies are opt-in; sensitive headers are redacted by default. Traffic can contain secrets."""
+        return await bridge.request('research-http-flow', {'instance_id': instance_id, 'snapshot_id': snapshot_id,
+                                                         'flow_id': flow_id, 'include_bodies': include_bodies,
+                                                         'include_sensitive_headers': include_sensitive_headers})
+
     @server.resource('kurumi://manager/state')
     async def manager_state() -> dict[str, Any]:
         """Current manager state."""

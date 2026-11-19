@@ -90,6 +90,7 @@ class EmulatorBackend:
         self._filesystem: FileSystemProvider | None = None
         self._harmony_logs: HarmonyLogProvider | None = None
         self._http_proxy = HttpProxyProvider(self.root)
+        self._http_proxy_runtime: RuntimeSnapshot | None = None
         self._input_recording: InputRecordingProvider | None = None
         self._kernel_events: KernelEventProvider | None = None
         self._memory_inspector: MemoryInspectorProvider | None = None
@@ -771,9 +772,17 @@ class EmulatorBackend:
 
         return HarmonyLogProvider.export_csv(destination, events)
 
-    def http_proxy_snapshot(self,) -> HttpProxySnapshot:
+    def http_proxy_snapshot(self, *, expected_runtime: RuntimeSnapshot | None = None) -> HttpProxySnapshot:
 
-        return self._http_proxy.snapshot()
+        if expected_runtime is not None:
+            self.require_runtime(expected_runtime)
+        snapshot = self._http_proxy.snapshot()
+        if expected_runtime is not None and (snapshot.running or snapshot.flows) and (
+            self._http_proxy_runtime is None
+            or self.runtime_identity(self._http_proxy_runtime) != self.runtime_identity(expected_runtime)
+        ):
+            raise RuntimeError('HTTP flows belong to another runtime; start a new proxy session through the GUI')
+        return snapshot
 
     def start_http_proxy(self, port: int,) -> HttpProxySnapshot:
 
@@ -787,7 +796,14 @@ class EmulatorBackend:
 
             raise RuntimeError(f"HDC client was not found: {self.hdc_binary}")
 
-        return self._http_proxy.start(port, self.hdc_binary, snapshot.hdc_port)
+        if self._http_proxy.running and (
+            self._http_proxy_runtime is None
+            or self.runtime_identity(self._http_proxy_runtime) != self.runtime_identity(snapshot)
+        ):
+            raise RuntimeError('Stop the previous proxy session before routing another runtime')
+        result = self._http_proxy.start(port, self.hdc_binary, snapshot.hdc_port)
+        self._http_proxy_runtime = snapshot
+        return result
 
     def stop_http_proxy(self,) -> HttpProxySnapshot:
 
