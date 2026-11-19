@@ -16,7 +16,7 @@ from PIL import Image
 from gui.arkui_inspector import ArkUiNode, ArkUiSnapshot
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.store import GuiStore, InstanceRecord
-from gui.mcp_research import RESEARCH_ACTIONS, ResearchQueries
+from gui.mcp_research import RESEARCH_ACTIONS, WORKSPACE_ACTIONS, ResearchQueries
 from gui.harmony_logs import STREAM_COMMANDS
 from gui.research_tools import RESEARCH_TOOL_BY_KEY
 
@@ -117,6 +117,16 @@ class GuestOperations:
         if action == 'ui-action':
             self._validate_action(arguments)
             self.layout(arguments.get('snapshot_id', ''), identifier)
+        return self._enqueue(action, identifier, instance, expected, arguments)
+
+    def submit_workspace(self, action: str, **arguments) -> dict[str, Any]:
+        if action not in WORKSPACE_ACTIONS:
+            raise ValueError('Unknown workspace query')
+        self.research.validate(action, arguments)
+        return self._enqueue(action, '', None, None, arguments)
+
+    def _enqueue(self, action: str, identifier: str, instance: InstanceRecord | None,
+                 expected: RuntimeSnapshot | None, arguments: dict) -> dict[str, Any]:
         with self._lock:
             if self._closed:
                 raise RuntimeError('Guest operations are shutting down')
@@ -128,7 +138,7 @@ class GuestOperations:
             self._jobs[operation.id] = operation
             self._active = operation.id
         try:
-            self.store.add_activity('info', 'MCP guest operation', action, identifier)
+            self.store.add_activity('info', 'MCP workspace operation' if action in WORKSPACE_ACTIONS else 'MCP guest operation', action, identifier)
             threading.Thread(target=self._run, args=(operation, instance, expected, arguments),
                              name=f'mcp-guest-{action}', daemon=True).start()
         except Exception:
@@ -138,11 +148,13 @@ class GuestOperations:
             raise
         return operation.public()
 
-    def operation(self, identifier: str) -> dict[str, Any]:
+    def operation(self, identifier: str, *, workspace: bool = False) -> dict[str, Any]:
         with self._lock:
             job = self._jobs.get(identifier)
             if job is None:
                 raise ValueError('Unknown or expired operation ID')
+            if (job.action in WORKSPACE_ACTIONS) != workspace:
+                raise ValueError('Operation scope does not match this tool')
             return job.public()
 
     def screenshot(self, identifier: str) -> dict[str, Any]:
@@ -243,7 +255,10 @@ class GuestOperations:
         return {'running': current.running, 'bootstrap': current.bootstrap,
                 'bootstrap_complete': current.running and current.bootstrap == 'Ready'}
 
-    def _execute(self, job: GuestOperation, instance: InstanceRecord, expected: RuntimeSnapshot, arguments: dict):
+    def _execute(self, job: GuestOperation, instance: InstanceRecord | None, expected: RuntimeSnapshot | None, arguments: dict):
+        if job.action in WORKSPACE_ACTIONS:
+            result, update = self.research.collect(job.action, '', None, arguments)
+            return result, update, b''
         if job.action in {'start', 'stop'}:
             return self._transition(job.action, instance, expected), None, b''
         with self.backend.device_session(expected):
@@ -322,7 +337,7 @@ class GuestOperations:
                     self._layouts.clear()
             return {'performed': arguments['action'], 'refresh_required': True}, None, b''
 
-    def _run(self, job: GuestOperation, instance: InstanceRecord, expected: RuntimeSnapshot, arguments: dict):
+    def _run(self, job: GuestOperation, instance: InstanceRecord | None, expected: RuntimeSnapshot | None, arguments: dict):
         snapshot = None
         result, image, error_message = {}, b'', ''
         try:
@@ -335,7 +350,8 @@ class GuestOperations:
         finally:
             try:
                 self.store.add_activity('success' if state == 'Succeeded' else 'error',
-                                        'MCP guest operation completed', job.action, job.instance_id)
+                                        'MCP workspace operation completed' if job.action in WORKSPACE_ACTIONS else 'MCP guest operation completed',
+                                        job.action, job.instance_id)
             except (OSError, ValueError):
                 logging.getLogger(__name__).warning('MCP operation completed but activity history could not be saved')
             finally:

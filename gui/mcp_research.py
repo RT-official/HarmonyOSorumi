@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import base64
+import hashlib
+import os
+import re
+import stat
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 import json
@@ -19,12 +23,14 @@ from gui.harmony_logs import LEVEL_CODES, STREAM_COMMANDS
 from gui.syscall_trace import syscall_in_category
 from gui.crash_analyzer import CrashArtifact, CRASH_ROOTS, MAX_ARTIFACTS, MAX_PREVIEW_BYTES
 from gui.qemu_devices import MAX_DEVICE_DETAILS
+from gui.research_workspace import ARTIFACT_TYPES
 
 
 RESEARCH_ACTIONS = frozenset({'processes', 'process-details', 'applications', 'application-details',
                               'files', 'memory-maps', 'sockets', 'properties', 'logs', 'syscalls', 'kernel-events', 'packets',
                               'crashes', 'crash-report', 'http-flows', 'http-flow', 'qemu-devices', 'qemu-device',
                               'snapshots', 'snapshot-info', 'recording-state', 'input-events'})
+WORKSPACE_ACTIONS = frozenset({'workspace-sessions', 'workspace-artifacts', 'workspace-note'})
 MAX_PAGE_BYTES = 65_536
 MAX_EVENT_ROWS = 10_000
 PACKET_PROTOCOLS = ('All protocols', 'TLS', 'QUIC', 'TCP', 'UDP', 'ICMP', 'ICMPv6', 'ARP')
@@ -42,7 +48,7 @@ class ResearchUpdate:
 @dataclass(frozen=True)
 class ResearchRecord:
     instance_id: str
-    runtime: RuntimeSnapshot
+    runtime: RuntimeSnapshot | None
     kind: str
     sections: dict[str, tuple[dict[str, Any], ...]]
     metadata: dict[str, Any]
@@ -76,7 +82,7 @@ class ResearchQueries:
 
     @staticmethod
     def validate(action: str, arguments: dict[str, Any]) -> None:
-        if action not in RESEARCH_ACTIONS:
+        if action not in RESEARCH_ACTIONS | WORKSPACE_ACTIONS:
             raise ValueError('Unknown Research query')
         query = arguments.get('query', '')
         if not isinstance(query, str) or len(query) > 512 or '\x00' in query:
@@ -141,6 +147,70 @@ class ResearchQueries:
                     raise ValueError('Use snapshot_id and checkpoint_id from a recent snapshot inventory')
         if action == 'input-events' and arguments.get('mode', 'Touch and keyboard') not in RESEARCH_TOOL_BY_KEY['recording'].options:
             raise ValueError('Unsupported input event mode')
+        if action in {'workspace-artifacts', 'workspace-note'}:
+            keys = ('session_id', 'artifact_id') if action == 'workspace-note' else ('session_id',)
+            for key in keys:
+                value = arguments.get(key)
+                if not isinstance(value, str) or re.fullmatch(r'[a-z0-9_-]{1,512}', value) is None:
+                    raise ValueError('Use IDs from the registered Research Workspace')
+        if action == 'workspace-artifacts' and arguments.get('kind', 'All artifacts') not in ('All artifacts', *ARTIFACT_TYPES):
+            raise ValueError('Unsupported workspace artifact type')
+
+    def _workspace(self, action: str, arguments: dict) -> tuple[dict, dict]:
+        snapshot = self.backend.research_workspace()
+        if len(snapshot.sessions) > 10_000 or len(snapshot.artifacts) > 10_000:
+            raise RuntimeError('Workspace index exceeds the MCP limit of 10,000 sessions/artifacts')
+        query = arguments.get('query', '')
+        metadata = {'scope': 'Local Research Workspace; read-only, no guest connection required'}
+        if action == 'workspace-sessions':
+            rows = tuple(bounded_row(asdict(item)) for item in snapshot.sessions if item.matches(query))
+            metadata['source_total'] = len(snapshot.sessions)
+            return {'entries': rows}, metadata
+        session = next((item for item in snapshot.sessions if item.id == arguments['session_id']), None)
+        if session is None:
+            raise ValueError('Workspace session was not found; list sessions again')
+        metadata['session_id'] = session.id
+        artifacts = tuple(item for item in snapshot.artifacts if item.session_id == session.id)
+        if action == 'workspace-artifacts':
+            kind = arguments.get('kind', 'All artifacts')
+            rows = tuple(bounded_row({key: value for key, value in asdict(item).items() if key not in {'source', 'path'}})
+                         for item in artifacts if item.matches(query, kind))
+            metadata.update(kind=kind, source_total=len(artifacts))
+            return {'entries': rows}, metadata
+        artifact = next((item for item in artifacts if item.id == arguments['artifact_id']), None)
+        if artifact is None or artifact.kind != 'Notes':
+            raise ValueError('A registered Notes artifact from this session is required')
+        relative = PurePosixPath(artifact.path)
+        if (relative.is_absolute() or '..' in relative.parts or '\\' in artifact.path
+            or relative.parts[:2] != ('sessions', session.id) or relative.suffix.casefold() not in {'.md', '.txt'}):
+            raise ValueError('Note path is outside its workspace session')
+        path = self.backend.research_artifact_path(artifact)
+        directory = self.backend.research_session_directory(session).resolve()
+        if not path.is_relative_to(directory):
+            raise ValueError('Note path is outside its workspace session')
+        limit = 256 * 1024
+        flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_NOFOLLOW', 0)
+        try:
+            descriptor = os.open(path, flags)
+        except OSError:
+            raise ValueError('Workspace note file is unavailable; review it through the GUI') from None
+        with os.fdopen(descriptor, 'rb') as source:
+            before = os.fstat(source.fileno())
+            if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+                raise ValueError('Workspace notes must be regular files no larger than 256 KiB')
+            content = source.read(limit + 1)
+            after = os.fstat(source.fileno())
+        if (len(content) > limit or len(content) != artifact.size or hashlib.sha256(content).hexdigest() != artifact.sha256
+            or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)):
+            raise RuntimeError('Note no longer matches its indexed size/hash; review it through the GUI')
+        try:
+            text = content.decode('utf-8')
+        except UnicodeError:
+            raise ValueError('Workspace note is not valid UTF-8 text') from None
+        metadata.update(artifact_id=artifact.id, name=artifact.name[:512], size=len(content), sha256=artifact.sha256,
+                        integrity_verified=True, encoding='utf-8', offset_basis='Unicode characters, not file byte offsets')
+        return {'text': tuple({'offset': offset, 'text': text[offset:offset + 512]}
+                              for offset in range(0, len(text), 512))}, metadata
 
     @staticmethod
     def _http_metadata(flow) -> dict:
@@ -183,7 +253,7 @@ class ResearchQueries:
             or not any(PurePosixPath(root) in PurePosixPath(path).parents for root in CRASH_ROOTS)):
             raise ValueError('Crash artifact is outside the supported guest directories')
 
-    def collect(self, action: str, identifier: str, expected: RuntimeSnapshot, arguments: dict[str, Any]):
+    def collect(self, action: str, identifier: str, expected: RuntimeSnapshot | None, arguments: dict[str, Any]):
         self.validate(action, arguments)
         query = arguments.get('query', '')
         metadata: dict[str, Any] = {'query': query}
@@ -191,7 +261,13 @@ class ResearchQueries:
         flow_ids, proxy_session = frozenset(), ''
         device_details = {}
         checkpoints = {}
-        if action == 'recording-state':
+        if action in WORKSPACE_ACTIONS:
+            if expected is not None or identifier:
+                raise ValueError('Workspace queries use local scope, not a guest instance')
+            sections, workspace_metadata = self._workspace(action, arguments)
+            metadata.update(workspace_metadata)
+            snapshot = None
+        elif action == 'recording-state':
             rows = []
             for kind, getter in (('input', self.backend.input_recording_snapshot), ('screen', self.backend.screen_recording_snapshot)):
                 try:
@@ -523,21 +599,25 @@ class ResearchQueries:
             while len(self._records) >= 6:
                 self._records.popitem(last=False)
             self._records[record_id] = record
-        update = None if action in {'logs', 'syscalls', 'kernel-events', 'packets', 'http-flows', 'http-flow', 'qemu-device', 'snapshot-info', 'recording-state', 'input-events'} else ResearchUpdate(action, snapshot)
-        return self.page(record_id, identifier, next(iter(sections))), update
+        update = None if action in WORKSPACE_ACTIONS | {'logs', 'syscalls', 'kernel-events', 'packets', 'http-flows', 'http-flow', 'qemu-device', 'snapshot-info', 'recording-state', 'input-events'} else ResearchUpdate(action, snapshot)
+        return self.page(record_id, identifier, next(iter(sections)), workspace=action in WORKSPACE_ACTIONS), update
 
-    def record(self, record_id: str, identifier: str) -> ResearchRecord:
+    def record(self, record_id: str, identifier: str, *, workspace: bool = False) -> ResearchRecord:
         with self._lock:
             record = self._records.get(record_id)
         if record is None or record.instance_id != identifier or time.monotonic() >= record.expires_at:
             raise ValueError('Research result expired; collect a new snapshot')
-        self.backend.require_runtime(record.runtime)
+        if (record.runtime is None) != workspace:
+            raise ValueError('Result scope does not match this tool')
+        if record.runtime is not None:
+            self.backend.require_runtime(record.runtime)
         return record
 
-    def page(self, record_id: str, identifier: str, section: str = 'entries', offset: int = 0, limit: int = 50) -> dict[str, Any]:
+    def page(self, record_id: str, identifier: str, section: str = 'entries', offset: int = 0, limit: int = 50,
+             *, workspace: bool = False) -> dict[str, Any]:
         if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError('Use a nonnegative offset and a limit between 1 and 100')
-        record = self.record(record_id, identifier)
+        record = self.record(record_id, identifier, workspace=workspace)
         if section not in record.sections:
             raise ValueError('Unknown result section; use a section listed in available_sections')
         rows = record.sections[section]

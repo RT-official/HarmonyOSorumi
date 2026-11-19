@@ -66,13 +66,14 @@ class ServiceValidationTests(unittest.TestCase):
                          patch('gui.mcp_server.socket.socket', side_effect=listener), \
                          patch(target, side_effect=RuntimeError('Cannot start worker')):
                         with self.assertRaisesRegex(RuntimeError, 'Unable to start local MCP worker'):
-                            service.start(port, True, True)
+                            service.start(port, True, True, True)
                     self.assertFalse(service.active)
                     self.assertIsNone(service._thread)
                     self.assertEqual(service.state, 'Failed')
                     self.assertEqual(service.token, '')
                     self.assertFalse(service.bridge.control_enabled)
                     self.assertFalse(service.bridge.guest_enabled)
+                    self.assertFalse(service.bridge.workspace_enabled)
                     self.assertTrue(all(item.fileno() == -1 for item in listeners))
                     service.stop()
                     with create_socket() as probe:
@@ -171,6 +172,8 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                         'research_list_qemu_devices', 'research_get_qemu_device',
                         'research_list_snapshots', 'research_get_snapshot_info',
                         'research_get_recording_state', 'research_get_input_events',
+                        'workspace_list_sessions', 'workspace_list_artifacts', 'workspace_read_note',
+                        'workspace_get_operation', 'workspace_get_results',
                     })
                     self.assertEqual(len((await client.list_resources()).resources), 3)
                     state = await client.call_tool('manager_get_state', {})
@@ -527,6 +530,40 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                     invalid = await client.call_tool('research_get_input_events', {'instance_id': 'test', 'mode': 'Replay'})
                     self.assertTrue(invalid.isError)
                     self.assertEqual(len(self.calls), count)
+
+
+    async def test_workspace_permission_is_independent_of_guest_access(self):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        queries = [
+            ('workspace_list_sessions', 'workspace-sessions', {}, {'query': ''}),
+            ('workspace_list_artifacts', 'workspace-artifacts', {'session_id': 'case-123'}, {'query': '', 'kind': 'All artifacts'}),
+            ('workspace_read_note', 'workspace-note', {'session_id': 'case-123', 'artifact_id': 'note-123'}, {}),
+            ('workspace_get_operation', 'workspace-operation', {'operation_id': 'operation'}, {}),
+            ('workspace_get_results', 'workspace-results', {'snapshot_id': 'snapshot'}, {'section': 'entries', 'offset': 0, 'limit': 50}),
+        ]
+        async with self.client() as http:
+            async with streamable_http_client(self.service.endpoint, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+                    self.assertEqual(set(tools['workspace_read_note'].inputSchema['properties']), {'session_id', 'artifact_id'})
+                    for name, action, arguments, defaults in queries:
+                        with self.subTest(name=name):
+                            self.assertTrue(tools[name].annotations.readOnlyHint)
+                            self.service.bridge.guest_enabled = True
+                            self.service.bridge.workspace_enabled = False
+                            count = len(self.calls)
+                            self.assertTrue((await client.call_tool(name, arguments)).isError)
+                            self.assertEqual(len(self.calls), count)
+                            self.service.bridge.guest_enabled = False
+                            self.service.bridge.workspace_enabled = True
+                            self.assertFalse((await client.call_tool(name, arguments)).isError)
+                            self.assertEqual(self.calls[-1], (action, {**arguments, **defaults}))
+                    self.service.bridge.workspace_enabled = False
+                    self.assertTrue((await client.call_tool('workspace_get_results', {'snapshot_id': 'snapshot'})).isError)
+                    self.service.bridge.workspace_enabled = True
+                    self.assertTrue((await client.call_tool('research_list_processes', {'instance_id': 'test'})).isError)
 
 
 if __name__ == '__main__':

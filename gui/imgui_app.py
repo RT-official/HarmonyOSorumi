@@ -335,6 +335,7 @@ class HarmonyEmulatorApp:
         self.mcp_port = 18765
         self.mcp_allow_control = False
         self.mcp_allow_guest = False
+        self.mcp_allow_workspace = False
         self.mcp_last_operation = None
         self.mcp_error = ''
         self.mcp_close_pending = False
@@ -1641,7 +1642,7 @@ class HarmonyEmulatorApp:
             self.mcp_error = ''
             try:
                 if enabled:
-                    service.start(self.mcp_port, self.mcp_allow_control, self.mcp_allow_guest)
+                    service.start(self.mcp_port, self.mcp_allow_control, self.mcp_allow_guest, self.mcp_allow_workspace)
                 else:
                     service.stop()
                 self.store.add_activity('info', 'Local MCP', 'Enabled' if enabled else 'Disabled')
@@ -1656,6 +1657,10 @@ class HarmonyEmulatorApp:
         if imgui.is_item_hovered():
             imgui.set_tooltip('Read guest Research data, control log/trace collection and instances, capture the display and interact with ArkUI')
         service.bridge.guest_enabled = self.mcp_allow_guest
+        _, self.mcp_allow_workspace = imgui.checkbox('Allow workspace access', self.mcp_allow_workspace)
+        if imgui.is_item_hovered():
+            imgui.set_tooltip('Read local Research Workspace sessions, artifact metadata and verified notes without a running instance')
+        service.bridge.workspace_enabled = self.mcp_allow_workspace
         imgui.begin_disabled(service.active)
         imgui.set_next_item_width(130.0)
         _, self.mcp_port = imgui.input_int('Local port', self.mcp_port, 0, 0)

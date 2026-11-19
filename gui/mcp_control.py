@@ -25,6 +25,8 @@ GUEST_ACTIONS = frozenset({'runtime', 'start-instance', 'stop-instance', 'captur
                            'research-packets', 'start-network', 'control-network', 'research-crashes', 'research-crash-report',
                            'research-http-flows', 'research-http-flow', 'research-qemu-devices', 'research-qemu-device',
                            'research-snapshots', 'research-snapshot-info', 'research-recording-state', 'research-input-events'})
+WORKSPACE_COMMANDS = frozenset({'workspace-sessions', 'workspace-artifacts', 'workspace-note',
+                                'workspace-results', 'workspace-operation'})
 
 
 @dataclass
@@ -43,6 +45,7 @@ class CommandBridge:
         self.timeout = timeout
         self.control_enabled = False
         self.guest_enabled = False
+        self.workspace_enabled = False
         self._active = False
         self._queue: queue.Queue[PendingCommand] = queue.Queue(maxsize=64)
         self._lock = threading.Lock()
@@ -53,7 +56,7 @@ class CommandBridge:
             self._active = True
 
     async def request(self, action: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
-        if action not in READ_ACTIONS | CONTROL_ACTIONS | GUEST_ACTIONS:
+        if action not in READ_ACTIONS | CONTROL_ACTIONS | GUEST_ACTIONS | WORKSPACE_COMMANDS:
             raise ValueError('Unknown manager action')
         result: Future = Future()
         command = PendingCommand(action, dict(arguments or {}), result, time.monotonic() + self.timeout)
@@ -87,6 +90,8 @@ class CommandBridge:
                     raise PermissionError('GUI control is disabled in Settings')
                 if command.action in GUEST_ACTIONS and not self.guest_enabled:
                     raise PermissionError('Guest access is disabled in Settings')
+                if command.action in WORKSPACE_COMMANDS and not self.workspace_enabled:
+                    raise PermissionError('Workspace access is disabled in Settings')
                 value = self.handler(command.action, command.arguments)
             except Exception as error:
                 command.result.set_exception(error)
@@ -98,6 +103,7 @@ class CommandBridge:
             self._active = False
             self.control_enabled = False
             self.guest_enabled = False
+            self.workspace_enabled = False
             while True:
                 try:
                     command = self._queue.get_nowait()
@@ -152,6 +158,13 @@ class ManagerControl:
 
     def handle(self, action: str, arguments: dict[str, Any]) -> dict[str, Any]:
         app = self.app
+        if action in WORKSPACE_COMMANDS:
+            if action == 'workspace-operation':
+                return self.guest.operation(arguments.get('operation_id', ''), workspace=True)
+            if action == 'workspace-results':
+                return self.guest.research.page(arguments.get('snapshot_id', ''), '', arguments.get('section', 'entries'),
+                                                arguments.get('offset', 0), arguments.get('limit', 50), workspace=True)
+            return self.guest.submit_workspace(action, **arguments)
         if action in GUEST_ACTIONS:
             return self._guest_command(action, arguments)
         if action == 'state':

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.imgui_app import HarmonyEmulatorApp
-from gui.mcp_control import CommandBridge, CONTROL_ACTIONS, GUEST_ACTIONS, ManagerControl
+from gui.mcp_control import CommandBridge, CONTROL_ACTIONS, GUEST_ACTIONS, WORKSPACE_COMMANDS, ManagerControl
 from gui.research_tools import RESEARCH_TOOL_BY_KEY
 from gui.store import GuiStore, InstanceRecord
 from imgui_bundle import imgui
@@ -86,6 +86,45 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.bridge.drain()
         self.handler.assert_not_called()
 
+    async def test_every_protected_action_requires_its_own_permission(self):
+        self.bridge.enable()
+        groups = {'control_enabled': CONTROL_ACTIONS, 'guest_enabled': GUEST_ACTIONS,
+                  'workspace_enabled': WORKSPACE_COMMANDS}
+        for permission, actions in groups.items():
+            for action in sorted(actions):
+                with self.subTest(permission=permission, action=action):
+                    self.handler.reset_mock()
+                    for name in groups:
+                        setattr(self.bridge, name, name != permission)
+                    with self.assertRaises(PermissionError):
+                        await self.request(action)
+                    self.handler.assert_not_called()
+                    for name in groups:
+                        setattr(self.bridge, name, name == permission)
+                    self.assertEqual(await self.request(action), {'ok': True})
+                    self.handler.assert_called_once_with(action, {})
+
+    async def test_queued_workspace_action_is_rejected_after_revocation(self):
+        self.bridge.enable()
+        self.bridge.workspace_enabled = True
+        task = asyncio.create_task(self.bridge.request('workspace-note', {}))
+        await asyncio.sleep(0)
+        self.bridge.workspace_enabled = False
+        self.bridge.drain()
+        with self.assertRaisesRegex(PermissionError, 'Workspace access'):
+            await task
+        self.handler.assert_not_called()
+
+    async def test_close_resets_permissions_before_reopening(self):
+        self.bridge.enable()
+        self.bridge.control_enabled = self.bridge.guest_enabled = self.bridge.workspace_enabled = True
+        self.bridge.close()
+        self.bridge.enable()
+        for action in ('navigate', 'ui-action', 'workspace-note'):
+            with self.subTest(action=action), self.assertRaises(PermissionError):
+                await self.request(action)
+        self.handler.assert_not_called()
+
     async def test_cancelled_requests_never_execute(self):
         self.bridge.enable()
         task = asyncio.create_task(self.bridge.request('state'))
@@ -100,6 +139,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.bridge.enable()
         self.bridge.control_enabled = True
         self.bridge.guest_enabled = True
+        self.bridge.workspace_enabled = True
         task = asyncio.create_task(self.bridge.request('state'))
         await asyncio.sleep(0)
         self.bridge.close()
@@ -107,6 +147,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertFalse(self.bridge.control_enabled)
         self.assertFalse(self.bridge.guest_enabled)
+        self.assertFalse(self.bridge.workspace_enabled)
 
     async def test_handler_failure_does_not_break_subsequent_requests(self):
         self.bridge.enable()
@@ -117,7 +158,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_actions_are_rejected_before_queueing(self):
         self.bridge.enable()
-        for action in ('shell', 'workspace-note'):
+        for action in ('shell', 'workspace-write-note'):
             with self.subTest(action=action), self.assertRaises(ValueError):
                 await self.bridge.request(action)
 

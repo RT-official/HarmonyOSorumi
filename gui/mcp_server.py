@@ -311,6 +311,33 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
         """Snapshot normalized recorded input asynchronously. Excludes raw data and does not replay or inject events."""
         return await bridge.request('research-input-events', {'instance_id': instance_id, 'query': query, 'mode': mode})
 
+    @server.tool(annotations=read)
+    async def workspace_list_sessions(query: str = '') -> dict[str, Any]:
+        """List local Research Workspace sessions asynchronously. Requires local workspace permission, not a running guest."""
+        return await bridge.request('workspace-sessions', {'query': query})
+
+    @server.tool(annotations=read)
+    async def workspace_list_artifacts(session_id: str, query: str = '',
+                                      kind: Literal['All artifacts', 'Logs', 'Dumps', 'Captures', 'Screenshots', 'Notes'] = 'All artifacts') -> dict[str, Any]:
+        """List registered artifact metadata asynchronously, excluding host source and storage paths."""
+        return await bridge.request('workspace-artifacts', {'session_id': session_id, 'query': query, 'kind': kind})
+
+    @server.tool(annotations=read)
+    async def workspace_read_note(session_id: str, artifact_id: str) -> dict[str, Any]:
+        """Read an indexed UTF-8 Notes artifact up to 256 KiB after size/hash verification. No arbitrary file paths."""
+        return await bridge.request('workspace-note', {'session_id': session_id, 'artifact_id': artifact_id})
+
+    @server.tool(annotations=read)
+    async def workspace_get_operation(operation_id: str) -> dict[str, Any]:
+        """Poll a local workspace operation. Guest operation IDs are not accepted."""
+        return await bridge.request('workspace-operation', {'operation_id': operation_id})
+
+    @server.tool(annotations=read)
+    async def workspace_get_results(snapshot_id: str, section: Literal['entries', 'text'] = 'entries',
+                                    offset: int = 0, limit: int = 50) -> dict[str, Any]:
+        """Read a page of local workspace results. Requires workspace permission; guest snapshots are not accepted."""
+        return await bridge.request('workspace-results', {'snapshot_id': snapshot_id, 'section': section, 'offset': offset, 'limit': limit})
+
     @server.resource('kurumi://manager/state')
     async def manager_state() -> dict[str, Any]:
         """Current manager state."""
@@ -358,7 +385,7 @@ class McpService:
     def endpoint(self) -> str:
         return f'http://127.0.0.1:{self.port}/mcp'
 
-    def start(self, port: int, allow_control: bool = False, allow_guest: bool = False) -> None:
+    def start(self, port: int, allow_control: bool = False, allow_guest: bool = False, allow_workspace: bool = False) -> None:
         if self.active:
             raise RuntimeError('Local MCP is already running')
         if not self.available():
@@ -383,6 +410,7 @@ class McpService:
         self.bridge = CommandBridge(self.handler)
         self.bridge.control_enabled = allow_control
         self.bridge.guest_enabled = allow_guest
+        self.bridge.workspace_enabled = allow_workspace
         self.bridge.enable()
 
         def run():
