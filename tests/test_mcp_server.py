@@ -163,6 +163,8 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                         'research_get_application_details', 'research_list_files', 'research_get_memory_maps',
                         'research_list_sockets', 'research_list_system_properties', 'research_get_results',
                         'research_get_logs', 'research_get_syscalls', 'research_get_kernel_events',
+                        'research_start_logs', 'research_start_syscalls', 'research_start_kernel_events',
+                        'research_control_capture',
                     })
                     self.assertEqual(len((await client.list_resources()).resources), 3)
                     state = await client.call_tool('manager_get_state', {})
@@ -284,6 +286,45 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                     count = len(self.calls)
                     invalid = await client.call_tool('research_list_sockets', {'instance_id': 'test', 'view': 'QUIC'})
                     self.assertTrue(invalid.isError)
+                    self.assertEqual(len(self.calls), count)
+
+    async def test_capture_commands_require_guest_permission_and_mutation_annotations(self):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        commands = [
+            ('research_start_logs', {'instance_id': 'test', 'source': 'Kernel'}, 'start-logs'),
+            ('research_start_syscalls', {'instance_id': 'test', 'process_filter': '1', 'category': 'File I/O'}, 'start-syscalls'),
+            ('research_start_kernel_events', {'instance_id': 'test', 'category': 'Process'}, 'start-kernel-events'),
+            ('research_control_capture', {'instance_id': 'test', 'kind': 'kernel-events',
+                                          'session_id': 'a' * 32, 'action': 'pause'}, 'control-capture'),
+        ]
+        self.service.bridge.control_enabled = True
+        async with self.client() as http:
+            async with streamable_http_client(self.service.endpoint, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    discovered = {tool.name: tool for tool in (await client.list_tools()).tools}
+                    for name, arguments, action in commands:
+                        with self.subTest(tool=name):
+                            self.assertFalse(discovered[name].annotations.readOnlyHint)
+                            self.assertTrue(discovered[name].annotations.destructiveHint)
+                            self.assertTrue((await client.call_tool(name, arguments)).isError)
+                    self.assertEqual(self.calls, [])
+                    self.service.bridge.guest_enabled = True
+                    self.service.bridge.control_enabled = False
+                    for name, arguments, action in commands:
+                        with self.subTest(tool=name):
+                            self.assertFalse((await client.call_tool(name, arguments)).isError)
+                            self.assertEqual(self.calls[-1][0], action)
+                    count = len(self.calls)
+                    for name, arguments in (
+                        ('research_start_logs', {'instance_id': 'test', 'source': 'Shell'}),
+                        ('research_start_syscalls', {'instance_id': 'test', 'category': 'Unknown'}),
+                        ('research_control_capture', {'instance_id': 'test', 'kind': 'logs',
+                                                       'session_id': 'a' * 32, 'action': 'clear'}),
+                    ):
+                        with self.subTest(tool=name):
+                            self.assertTrue((await client.call_tool(name, arguments)).isError)
                     self.assertEqual(len(self.calls), count)
 
 

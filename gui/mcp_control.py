@@ -20,7 +20,8 @@ GUEST_ACTIONS = frozenset({'runtime', 'start-instance', 'stop-instance', 'captur
                            'research-processes', 'research-process-details', 'research-applications',
                            'research-application-details', 'research-files', 'research-results',
                            'research-memory-maps', 'research-sockets', 'research-properties',
-                           'research-logs', 'research-syscalls', 'research-kernel-events'})
+                           'research-logs', 'research-syscalls', 'research-kernel-events',
+                           'start-logs', 'start-syscalls', 'start-kernel-events', 'control-capture'})
 
 
 @dataclass
@@ -117,7 +118,9 @@ class ManagerControl:
     def __init__(self, app: Any):
         self.app = app
         self.guest = GuestOperations(app.backend, app.store,
-                                     lambda result, snapshot: app.events.put(('mcp-operation', (result, snapshot))))
+                                     lambda result, snapshot: app.events.put(('mcp-operation', (result, snapshot))),
+                                     lambda kind: setattr(app, {'logs': 'harmony_logs_dirty', 'syscalls': 'syscall_trace_dirty',
+                                                              'kernel-events': 'kernel_events_dirty'}[kind], True))
 
     def state(self) -> dict[str, Any]:
         app = self.app
@@ -242,7 +245,9 @@ class ManagerControl:
                       'research-applications': 'applications', 'research-application-details': 'application-details',
                       'research-files': 'files', 'research-memory-maps': 'memory-maps',
                       'research-sockets': 'sockets', 'research-properties': 'properties',
-                      'research-logs': 'logs', 'research-syscalls': 'syscalls', 'research-kernel-events': 'kernel-events'}
+                      'research-logs': 'logs', 'research-syscalls': 'syscalls', 'research-kernel-events': 'kernel-events',
+                      'start-logs': 'start-logs', 'start-syscalls': 'start-syscalls',
+                      'start-kernel-events': 'start-kernel-events', 'control-capture': 'control-capture'}
         options = {key: value for key, value in arguments.items() if key != 'instance_id'}
         return self.guest.submit(operations[action], identifier, **options)
 

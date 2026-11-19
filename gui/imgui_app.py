@@ -1654,7 +1654,7 @@ class HarmonyEmulatorApp:
         imgui.text_colored(palette(self.dark)['muted'], service.state)
         _, self.mcp_allow_guest = imgui.checkbox('Allow guest access', self.mcp_allow_guest)
         if imgui.is_item_hovered():
-            imgui.set_tooltip('Read guest Research data, control instances, capture the display and interact with ArkUI')
+            imgui.set_tooltip('Read guest Research data, control log/trace collection and instances, capture the display and interact with ArkUI')
         service.bridge.guest_enabled = self.mcp_allow_guest
         imgui.begin_disabled(service.active)
         imgui.set_next_item_width(130.0)

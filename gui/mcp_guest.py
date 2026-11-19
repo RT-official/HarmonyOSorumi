@@ -17,6 +17,11 @@ from gui.arkui_inspector import ArkUiNode, ArkUiSnapshot
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.store import GuiStore, InstanceRecord
 from gui.mcp_research import RESEARCH_ACTIONS, ResearchQueries
+from gui.harmony_logs import STREAM_COMMANDS
+from gui.research_tools import RESEARCH_TOOL_BY_KEY
+
+
+CAPTURE_ACTIONS = frozenset({'start-logs', 'start-syscalls', 'start-kernel-events', 'control-capture'})
 
 
 @dataclass
@@ -45,10 +50,12 @@ class LayoutRecord:
 class GuestOperations:
     """Runs one guest operation at a time and retains bounded, GUI-session results."""
 
-    def __init__(self, backend: EmulatorBackend, store: GuiStore, completed: Callable):
+    def __init__(self, backend: EmulatorBackend, store: GuiStore, completed: Callable,
+                 capture_changed: Callable[[str], None] | None = None):
         self.backend = backend
         self.store = store
         self.completed = completed
+        self.capture_changed = capture_changed or (lambda kind: None)
         self._lock = threading.RLock()
         self._jobs: OrderedDict[str, GuestOperation] = OrderedDict()
         self._layouts: OrderedDict[str, LayoutRecord] = OrderedDict()
@@ -81,7 +88,7 @@ class GuestOperations:
 
     def submit(self, operation_name: str, identifier: str, **arguments) -> dict[str, Any]:
         action = operation_name
-        if action not in {'start', 'stop', 'capture', 'inspect', 'ui-action'} | RESEARCH_ACTIONS:
+        if action not in {'start', 'stop', 'capture', 'inspect', 'ui-action'} | RESEARCH_ACTIONS | CAPTURE_ACTIONS:
             raise ValueError('Unknown guest operation')
         instance = self.instance(identifier)
         expected = self.backend.runtime_snapshot()
@@ -94,6 +101,8 @@ class GuestOperations:
                 raise RuntimeError('Wait for guest preparation before using guest tools')
         if action in RESEARCH_ACTIONS:
             self.research.validate(action, arguments)
+        if action in CAPTURE_ACTIONS:
+            self._validate_capture(action, arguments)
         if action == 'inspect':
             bundle = arguments.get('bundle', '')
             if not isinstance(bundle, str) or len(bundle) > 256 or '\x00' in bundle:
@@ -163,6 +172,27 @@ class GuestOperations:
                 'nodes': rows, 'next_offset': offset + limit if offset + limit < len(nodes) else None}
 
     @staticmethod
+    def _validate_capture(action: str, arguments: dict[str, Any]) -> None:
+        if action == 'start-logs':
+            if arguments.get('source', 'Hilog') not in ('All sources', *STREAM_COMMANDS):
+                raise ValueError('Unsupported log source')
+        elif action in {'start-syscalls', 'start-kernel-events'}:
+            key = 'syscalls' if action == 'start-syscalls' else 'kernel-events'
+            if arguments.get('category', RESEARCH_TOOL_BY_KEY[key].options[0]) not in RESEARCH_TOOL_BY_KEY[key].options:
+                raise ValueError('Unsupported capture category')
+            value = arguments.get('process_filter', '')
+            if not isinstance(value, str) or len(value) > 256 or any(ord(char) < 32 for char in value):
+                raise ValueError('Process filter must be at most 256 characters without control characters')
+            if value.strip().isdecimal() and not 1 <= int(value.strip()) <= 2_147_483_647:
+                raise ValueError('PID must be a positive integer')
+        else:
+            if arguments.get('kind') not in {'logs', 'syscalls', 'kernel-events'} or arguments.get('action') not in {'status', 'pause', 'resume', 'stop'}:
+                raise ValueError('Unsupported Research capture command')
+            session = arguments.get('session_id')
+            if not isinstance(session, str) or len(session) != 32 or any(char not in '0123456789abcdef' for char in session):
+                raise ValueError('Use the session_id returned by the capture start operation')
+
+    @staticmethod
     def _validate_action(arguments: dict[str, Any]) -> None:
         if arguments.get('action') not in {'click', 'double-click', 'long-click', 'input-text'}:
             raise ValueError('Unsupported ArkUI action')
@@ -210,6 +240,19 @@ class GuestOperations:
         if job.action in {'start', 'stop'}:
             return self._transition(job.action, instance, expected), None, b''
         with self.backend.device_session(expected):
+            if job.action in CAPTURE_ACTIONS:
+                options = dict(arguments)
+                if job.action == 'control-capture':
+                    kind, action = options.pop('kind'), options.pop('action')
+                else:
+                    kind = {'start-logs': 'logs', 'start-syscalls': 'syscalls', 'start-kernel-events': 'kernel-events'}[job.action]
+                    action = 'start'
+                    if kind == 'kernel-events':
+                        options.setdefault('category', 'All events')
+                result = self.backend.control_research_capture(
+                    kind, action, expected, lambda: self.capture_changed(kind), **options)
+                self.capture_changed(kind)
+                return result, None, b''
             if job.action in RESEARCH_ACTIONS:
                 result, update = self.research.collect(job.action, instance.id, expected, arguments)
                 return result, update, b''

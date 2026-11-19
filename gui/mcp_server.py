@@ -196,20 +196,45 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
     async def research_get_logs(instance_id: str, query: str = '',
                                  source: Literal['All sources', 'Hilog', 'Kernel', 'Services'] = 'All sources',
                                  level: Literal['All levels', 'DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL'] = 'All levels') -> dict[str, Any]:
-        """Snapshot buffered logs asynchronously. Start a stream in Harmony Logs first; reading never changes capture state."""
+        """Snapshot buffered logs asynchronously. Start a stream in the GUI or through MCP first; reading never changes capture state."""
         return await bridge.request('research-logs', {'instance_id': instance_id, 'query': query, 'source': source, 'level': level})
 
     @server.tool(annotations=read)
     async def research_get_syscalls(instance_id: str, query: str = '', pid: int | None = None,
                                      category: Literal['All syscalls', 'File I/O', 'Process', 'Memory', 'Network'] = 'All syscalls') -> dict[str, Any]:
-        """Snapshot buffered syscall events asynchronously, including decoded arguments. Start tracing in Syscall Tracing first."""
+        """Snapshot buffered syscall events asynchronously, including decoded arguments. Start tracing in the GUI or through MCP first."""
         return await bridge.request('research-syscalls', {'instance_id': instance_id, 'query': query, 'pid': pid, 'category': category})
 
     @server.tool(annotations=read)
     async def research_get_kernel_events(instance_id: str, query: str = '',
                                             category: Literal['All events', 'Process', 'Memory', 'IPC', 'Driver'] = 'All events') -> dict[str, Any]:
-        """Read buffered kernel tracepoints asynchronously. Start Kernel Events first; this query does not change tracing."""
+        """Read buffered kernel tracepoints asynchronously. Start in the GUI or through MCP first; this query does not change tracing."""
         return await bridge.request('research-kernel-events', {'instance_id': instance_id, 'query': query, 'category': category})
+
+    @server.tool(annotations=destructive)
+    async def research_start_logs(instance_id: str,
+                                  source: Literal['Hilog', 'Kernel', 'Services', 'All sources'] = 'Hilog') -> dict[str, Any]:
+        """Start an MCP-owned log session asynchronously. Active sessions are never replaced. Poll operation then session state."""
+        return await bridge.request('start-logs', {'instance_id': instance_id, 'source': source})
+
+    @server.tool(annotations=destructive)
+    async def research_start_syscalls(instance_id: str, process_filter: str = '',
+                                      category: Literal['All syscalls', 'File I/O', 'Process', 'Memory', 'Network'] = 'All syscalls') -> dict[str, Any]:
+        """Start MCP-owned tracefs collection asynchronously. Changes guest tracing state and can affect performance."""
+        return await bridge.request('start-syscalls', {'instance_id': instance_id, 'process_filter': process_filter, 'category': category})
+
+    @server.tool(annotations=destructive)
+    async def research_start_kernel_events(instance_id: str, process_filter: str = '',
+                                           category: Literal['All events', 'Process', 'Memory', 'IPC', 'Driver'] = 'All events') -> dict[str, Any]:
+        """Start selected kernel tracepoints in a separate tracefs instance. Changes tracing state and adds overhead."""
+        return await bridge.request('start-kernel-events', {'instance_id': instance_id, 'process_filter': process_filter, 'category': category})
+
+    @server.tool(annotations=destructive)
+    async def research_control_capture(instance_id: str, kind: Literal['logs', 'syscalls', 'kernel-events'], session_id: str,
+                                        action: Literal['status', 'pause', 'resume', 'stop'] = 'status') -> dict[str, Any]:
+        """Control an MCP-owned session. Use the exact session ID from start; GUI-owned and replaced sessions are rejected."""
+        return await bridge.request('control-capture', {'instance_id': instance_id, 'kind': kind,
+                                                      'session_id': session_id, 'action': action})
 
     @server.resource('kurumi://manager/state')
     async def manager_state() -> dict[str, Any]:

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
+from uuid import uuid4
 
 import psutil
 
@@ -78,6 +79,8 @@ class EmulatorBackend:
         self._diagnostics_cache: dict[str, str] | None = None
         self._diagnostics_lock = threading.Lock()
         self._device_lock = threading.Lock()
+        self._capture_lock = threading.RLock()
+        self._mcp_captures: dict[str, tuple[str, RuntimeSnapshot, object]] = {}
         self._application_manager: ApplicationManagerProvider | None = None
         self._arkui_inspector: ArkUiInspectorProvider | None = None
         self._crash_analyzer: CrashAnalyzerProvider | None = None
@@ -583,6 +586,62 @@ class EmulatorBackend:
         return ProcessExplorerProvider.export_csv(destination, snapshot)
 
     def start_harmony_logs(self, source: str, on_change: Callable[[], None],) -> None:
+
+        with self.capture_access():
+            self._start_harmony_logs(source, on_change)
+
+    @contextmanager
+    def capture_access(self):
+
+        if not self._capture_lock.acquire(blocking=False):
+            raise RuntimeError('Another capture operation is in progress')
+        try:
+            yield
+        finally:
+            self._capture_lock.release()
+
+    def control_research_capture(self, kind: str, action: str, expected: RuntimeSnapshot,
+                                 on_change: Callable[[], None], *, session_id: str = '',
+                                 source: str = 'Hilog', process_filter: str = '', category: str = 'All syscalls') -> dict:
+
+        if kind not in {'logs', 'syscalls', 'kernel-events'} or action not in {'start', 'status', 'pause', 'resume', 'stop'}:
+            raise ValueError('Unsupported Research capture command')
+        with self.capture_access():
+            self.require_runtime(expected)
+            attribute = {'logs': '_harmony_logs', 'syscalls': '_syscall_trace', 'kernel-events': '_kernel_events'}[kind]
+            provider = getattr(self, attribute)
+            if action == 'start':
+                if provider is not None and provider.snapshot().state not in {'Stopped', 'Failed'}:
+                    raise RuntimeError('A capture is already active; stop it through its owner before starting another')
+                if kind == 'logs':
+                    self._start_harmony_logs(source, on_change)
+                elif kind == 'syscalls':
+                    self._start_syscall_trace(process_filter, category, on_change)
+                else:
+                    self._start_kernel_events(process_filter, category, on_change)
+                provider = getattr(self, attribute)
+                session_id = uuid4().hex
+                self._mcp_captures[kind] = (session_id, expected, provider)
+            else:
+                owner = self._mcp_captures.get(kind)
+                if owner is None or owner[0] != session_id or owner[2] is not provider:
+                    raise ValueError('Capture session is not owned by MCP or has been replaced; do not retry with another session')
+                if self.runtime_identity(owner[1]) != self.runtime_identity(expected):
+                    raise RuntimeError('Capture session belongs to another runtime')
+                state = provider.snapshot().state
+                if action == 'pause' and state != 'Running':
+                    raise RuntimeError('Only a running capture can be paused')
+                if action == 'resume' and state != 'Paused':
+                    raise RuntimeError('Only a paused capture can be resumed')
+                if action != 'status' and not (action == 'stop' and state == 'Stopped'):
+                    getattr(provider, action)()
+            snapshot = provider.snapshot()
+            self.require_runtime(expected)
+            return {'kind': kind, 'session_id': session_id, 'state': snapshot.state,
+                    'received': snapshot.received, 'provider_dropped': snapshot.dropped,
+                    'error': snapshot.error[:1000]}
+
+    def _start_harmony_logs(self, source: str, on_change: Callable[[], None],) -> None:
 
         snapshot = self.runtime_snapshot()
 
@@ -1155,6 +1214,11 @@ class EmulatorBackend:
 
     def start_kernel_events(self, process_filter: str, category: str, on_change: Callable[[], None],) -> None:
 
+        with self.capture_access():
+            self._start_kernel_events(process_filter, category, on_change)
+
+    def _start_kernel_events(self, process_filter: str, category: str, on_change: Callable[[], None],) -> None:
+
         snapshot = self.runtime_snapshot()
 
         if not snapshot.running:
@@ -1234,6 +1298,11 @@ class EmulatorBackend:
         return self._kernel_events.export_csv(destination, events)
 
     def start_syscall_trace(self, process_filter: str, category: str, on_change: Callable[[], None],) -> None:
+
+        with self.capture_access():
+            self._start_syscall_trace(process_filter, category, on_change)
+
+    def _start_syscall_trace(self, process_filter: str, category: str, on_change: Callable[[], None],) -> None:
 
         snapshot = self.runtime_snapshot()
 
