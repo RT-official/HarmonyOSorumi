@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 import json
 import threading
 import time
+from pathlib import PurePosixPath
 from typing import Any
 from uuid import uuid4
 
@@ -15,10 +16,12 @@ from gui.filesystem_explorer import normalize_remote_path
 from gui.research_tools import RESEARCH_TOOL_BY_KEY
 from gui.harmony_logs import LEVEL_CODES, STREAM_COMMANDS
 from gui.syscall_trace import syscall_in_category
+from gui.crash_analyzer import CrashArtifact, CRASH_ROOTS, MAX_ARTIFACTS, MAX_PREVIEW_BYTES
 
 
 RESEARCH_ACTIONS = frozenset({'processes', 'process-details', 'applications', 'application-details',
-                              'files', 'memory-maps', 'sockets', 'properties', 'logs', 'syscalls', 'kernel-events', 'packets'})
+                              'files', 'memory-maps', 'sockets', 'properties', 'logs', 'syscalls', 'kernel-events', 'packets',
+                              'crashes', 'crash-report'})
 MAX_PAGE_BYTES = 65_536
 MAX_EVENT_ROWS = 10_000
 PACKET_PROTOCOLS = ('All protocols', 'TLS', 'QUIC', 'TCP', 'UDP', 'ICMP', 'ICMPv6', 'ARP')
@@ -38,6 +41,7 @@ class ResearchRecord:
     sections: dict[str, tuple[dict[str, Any], ...]]
     metadata: dict[str, Any]
     expires_at: float
+    artifacts: dict[str, CrashArtifact] = field(default_factory=dict)
 
 
 def bounded_row(values: dict[str, Any]) -> dict[str, Any]:
@@ -67,7 +71,7 @@ class ResearchQueries:
         query = arguments.get('query', '')
         if not isinstance(query, str) or len(query) > 512 or '\x00' in query:
             raise ValueError('Research query must be at most 512 characters without null characters')
-        if action in {'processes', 'applications', 'files', 'memory-maps', 'sockets', 'properties'}:
+        if action in {'processes', 'applications', 'files', 'memory-maps', 'sockets', 'properties', 'crashes'}:
             key = {'files': 'filesystem', 'memory-maps': 'memory', 'sockets': 'network'}.get(action, action)
             default = RESEARCH_TOOL_BY_KEY[key].options[0]
             if arguments.get('view', default) not in RESEARCH_TOOL_BY_KEY[key].options:
@@ -100,12 +104,67 @@ class ResearchQueries:
             raise ValueError('Unsupported kernel event category')
         if action == 'packets' and arguments.get('protocol', 'All protocols') not in PACKET_PROTOCOLS:
             raise ValueError('Unsupported packet protocol')
+        if action == 'crash-report':
+            for key in ('snapshot_id', 'artifact_id'):
+                value = arguments.get(key)
+                if not isinstance(value, str) or len(value) != 32 or any(char not in '0123456789abcdef' for char in value):
+                    raise ValueError('Use snapshot_id and artifact_id from a recent crash listing')
+
+    @staticmethod
+    def _validate_artifact(artifact: CrashArtifact) -> None:
+        path = artifact.remote_path
+        if (not isinstance(path, str) or len(path) > 4096 or any(ord(char) < 32 for char in path)
+            or any(part in {'.', '..'} for part in path.split('/'))
+            or not any(PurePosixPath(root) in PurePosixPath(path).parents for root in CRASH_ROOTS)):
+            raise ValueError('Crash artifact is outside the supported guest directories')
 
     def collect(self, action: str, identifier: str, expected: RuntimeSnapshot, arguments: dict[str, Any]):
         self.validate(action, arguments)
         query = arguments.get('query', '')
         metadata: dict[str, Any] = {'query': query}
-        if action == 'packets':
+        artifacts = {}
+        if action == 'crashes':
+            snapshot = self.backend.crash_analyzer().scan()
+            if len(snapshot.artifacts) > MAX_ARTIFACTS:
+                raise RuntimeError('Crash index exceeded the provider limit')
+            view = arguments.get('view', 'All artifacts')
+            rows = []
+            for artifact in snapshot.artifacts:
+                self._validate_artifact(artifact)
+                if artifact.matches(query, view):
+                    artifact_id = uuid4().hex
+                    artifacts[artifact_id] = artifact
+                    rows.append({'artifact_id': artifact_id, **bounded_row(asdict(artifact))})
+            sections = {'entries': tuple(rows)}
+            metadata.update(view=view, source_total=len(snapshot.artifacts), scan_limit=MAX_ARTIFACTS,
+                            scanned_roots=list(snapshot.scanned_roots), modified_basis='Unix time seconds')
+        elif action == 'crash-report':
+            record = self.record(arguments['snapshot_id'], identifier)
+            artifact = record.artifacts.get(arguments['artifact_id']) if record.kind == 'crashes' else None
+            if artifact is None:
+                raise ValueError('Artifact was not found in this crash listing; scan again')
+            self._validate_artifact(artifact)
+            provider = self.backend.crash_analyzer()
+            current = next((item for item in provider.scan().artifacts if item.remote_path == artifact.remote_path), None)
+            if current is None or (current.modified, current.size) != (artifact.modified, artifact.size):
+                raise RuntimeError('Crash artifact changed or disappeared; scan again before reading it')
+            report = provider.load_report(current)
+            if (report.artifact.remote_path, report.artifact.modified, report.artifact.size) != (
+                artifact.remote_path, artifact.modified, artifact.size
+            ):
+                raise RuntimeError('Crash report did not match the selected artifact')
+            preview = report.text.encode('utf-8')
+            text = preview[:MAX_PREVIEW_BYTES].decode('utf-8', errors='ignore')
+            sections = {'text': tuple({'offset': offset, 'text': text[offset:offset + 512]}
+                                      for offset in range(0, len(text), 512))}
+            metadata.update(artifact=bounded_row(asdict(report.artifact)),
+                            preview_truncated=report.truncated or len(preview) > MAX_PREVIEW_BYTES,
+                            preview_utf8_bytes=len(text.encode('utf-8')), preview_limit_bytes=MAX_PREVIEW_BYTES,
+                            text_format='UTF-8 decoded provider preview; NUL characters removed by provider',
+                            offset_basis='Unicode characters in preview, not file byte offsets',
+                            verification='Path, size and modification time rechecked before reading; not a content hash')
+            snapshot = report
+        elif action == 'packets':
             snapshot = self.backend.network_packets(expected_runtime=expected)
             protocol = arguments.get('protocol', 'All protocols')
             matches = [item for item in snapshot.packets if item.matches(query, protocol)]
@@ -253,7 +312,8 @@ class ResearchQueries:
             raise RuntimeError('Research result exceeded the entry limit')
         metadata['captured_at'] = datetime.now(timezone.utc).isoformat()
         record_id = uuid4().hex
-        record = ResearchRecord(identifier, expected, action, sections, metadata, time.monotonic() + 120)
+        record = ResearchRecord(identifier, expected, action, sections, metadata, time.monotonic() + 120,
+                                artifacts=artifacts)
         with self._lock:
             while len(self._records) >= 6:
                 self._records.popitem(last=False)

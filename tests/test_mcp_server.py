@@ -166,6 +166,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                         'research_start_logs', 'research_start_syscalls', 'research_start_kernel_events',
                         'research_control_capture',
                         'research_start_network_capture', 'research_control_network_capture', 'research_get_network_packets',
+                        'research_list_crashes', 'research_get_crash_report',
                     })
                     self.assertEqual(len((await client.list_resources()).resources), 3)
                     state = await client.call_tool('manager_get_state', {})
@@ -361,6 +362,37 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                                                               'action': 'pause'}),
                     ):
                         self.assertTrue((await client.call_tool(name, arguments)).isError)
+                    self.assertEqual(len(self.calls), count)
+
+    async def test_crash_tools_require_guest_access_and_exclude_arbitrary_paths(self):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        queries = [
+            ('research_list_crashes', {'instance_id': 'test', 'view': 'Kernel'}, 'research-crashes'),
+            ('research_get_crash_report', {'instance_id': 'test', 'snapshot_id': 'a' * 32,
+                                           'artifact_id': 'b' * 32}, 'research-crash-report'),
+        ]
+        self.service.bridge.control_enabled = True
+        async with self.client() as http:
+            async with streamable_http_client(self.service.endpoint, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+                    report = tools['research_get_crash_report']
+                    self.assertEqual(set(report.inputSchema['properties']), {'instance_id', 'snapshot_id', 'artifact_id'})
+                    for name, arguments, action in queries:
+                        self.assertTrue(tools[name].annotations.readOnlyHint)
+                        self.assertTrue((await client.call_tool(name, arguments)).isError)
+                    self.assertEqual(self.calls, [])
+                    self.service.bridge.guest_enabled = True
+                    self.service.bridge.control_enabled = False
+                    for name, arguments, action in queries:
+                        self.assertFalse((await client.call_tool(name, arguments)).isError)
+                        self.assertEqual(self.calls[-1][0], action)
+                    count = len(self.calls)
+                    invalid = await client.call_tool('research_get_crash_report', {
+                        'instance_id': 'test', 'remote_path': '/etc/passwd'})
+                    self.assertTrue(invalid.isError)
                     self.assertEqual(len(self.calls), count)
 
 

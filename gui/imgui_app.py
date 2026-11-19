@@ -2534,7 +2534,8 @@ class HarmonyEmulatorApp:
                    'applications': ('applications', 'application_busy'),
                    'application-details': ('applications', 'application_details_busy'),
                    'files': ('filesystem', 'filesystem_busy'), 'memory-maps': ('memory', 'memory_busy'),
-                   'sockets': ('network', 'network_busy'), 'properties': ('properties', 'properties_busy')}
+                   'sockets': ('network', 'network_busy'), 'properties': ('properties', 'properties_busy'),
+                   'crashes': ('crashes', 'crash_busy'), 'crash-report': ('crashes', 'crash_busy')}
         target, busy = targets[update.kind]
         if spec.key != target or getattr(self, busy):
             return
@@ -2565,6 +2566,17 @@ class HarmonyEmulatorApp:
                 self._complete_network_sockets(True, snapshot)
         elif update.kind == 'properties':
             self._complete_system_properties(True, snapshot)
+        elif update.kind == 'crashes':
+            self.crash_snapshot = snapshot
+            self.crash_selected = None
+            self.crash_report = None
+            self.crash_error = ''
+            self._filter_crashes(spec)
+        elif update.kind == 'crash-report':
+            if self.crash_selected is not None and (
+                self.crash_selected.remote_path, self.crash_selected.modified, self.crash_selected.size
+            ) == (snapshot.artifact.remote_path, snapshot.artifact.modified, snapshot.artifact.size):
+                self._complete_crash_report(True, snapshot)
         elif update.kind == 'process-details':
             if self.process_selected is not None and self.process_selected.pid == snapshot.pid:
                 self.process_details = snapshot

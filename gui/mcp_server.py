@@ -253,6 +253,17 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
         """Snapshot packet metadata asynchronously. No payload or PCAP transfer; captures over 64 MiB require GUI export."""
         return await bridge.request('research-packets', {'instance_id': instance_id, 'query': query, 'protocol': protocol})
 
+    @server.tool(annotations=read)
+    async def research_list_crashes(instance_id: str, query: str = '',
+                                    view: Literal['All artifacts', 'Tombstone', 'Kernel', 'Application'] = 'All artifacts') -> dict[str, Any]:
+        """Scan supported guest crash directories asynchronously. Use returned snapshot/artifact IDs to request a report."""
+        return await bridge.request('research-crashes', {'instance_id': instance_id, 'query': query, 'view': view})
+
+    @server.tool(annotations=read)
+    async def research_get_crash_report(instance_id: str, snapshot_id: str, artifact_id: str) -> dict[str, Any]:
+        """Read a bounded crash preview from a recent listing asynchronously. Arbitrary paths and host exports are not accepted."""
+        return await bridge.request('research-crash-report', {'instance_id': instance_id, 'snapshot_id': snapshot_id, 'artifact_id': artifact_id})
+
     @server.resource('kurumi://manager/state')
     async def manager_state() -> dict[str, Any]:
         """Current manager state."""
