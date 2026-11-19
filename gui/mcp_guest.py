@@ -22,6 +22,7 @@ from gui.research_tools import RESEARCH_TOOL_BY_KEY
 
 
 CAPTURE_ACTIONS = frozenset({'start-logs', 'start-syscalls', 'start-kernel-events', 'control-capture'})
+NETWORK_ACTIONS = frozenset({'start-network', 'control-network'})
 
 
 @dataclass
@@ -88,7 +89,7 @@ class GuestOperations:
 
     def submit(self, operation_name: str, identifier: str, **arguments) -> dict[str, Any]:
         action = operation_name
-        if action not in {'start', 'stop', 'capture', 'inspect', 'ui-action'} | RESEARCH_ACTIONS | CAPTURE_ACTIONS:
+        if action not in {'start', 'stop', 'capture', 'inspect', 'ui-action'} | RESEARCH_ACTIONS | CAPTURE_ACTIONS | NETWORK_ACTIONS:
             raise ValueError('Unknown guest operation')
         instance = self.instance(identifier)
         expected = self.backend.runtime_snapshot()
@@ -103,6 +104,12 @@ class GuestOperations:
             self.research.validate(action, arguments)
         if action in CAPTURE_ACTIONS:
             self._validate_capture(action, arguments)
+        if action == 'control-network':
+            if arguments.get('action') not in {'status', 'stop'}:
+                raise ValueError('Unsupported network capture command')
+            session = arguments.get('session_id')
+            if not isinstance(session, str) or len(session) != 32 or any(char not in '0123456789abcdef' for char in session):
+                raise ValueError('Use the session_id returned by network capture start')
         if action == 'inspect':
             bundle = arguments.get('bundle', '')
             if not isinstance(bundle, str) or len(bundle) > 256 or '\x00' in bundle:
@@ -240,6 +247,11 @@ class GuestOperations:
         if job.action in {'start', 'stop'}:
             return self._transition(job.action, instance, expected), None, b''
         with self.backend.device_session(expected):
+            if job.action in NETWORK_ACTIONS:
+                result = self.backend.control_network_capture(
+                    'start' if job.action == 'start-network' else arguments['action'], expected,
+                    session_id=arguments.get('session_id', ''))
+                return result, None, b''
             if job.action in CAPTURE_ACTIONS:
                 options = dict(arguments)
                 if job.action == 'control-capture':

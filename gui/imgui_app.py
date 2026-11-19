@@ -2503,6 +2503,12 @@ class HarmonyEmulatorApp:
         self._reload_data()
         self._request_status(force=True)
         self._toast(f"MCP {result['action']}: {result['state']}", 'error' if result['state'] == 'Failed' else 'success')
+        if result['state'] == 'Succeeded' and result['action'] in {'start-network', 'control-network'}:
+            self.network_capturing = result['result']['state'] == 'Running'
+            self.network_last_packet_refresh = 0.0
+            self.network_packet_error = ''
+            if self.modal_name == 'Research Tool' and self.modal_payload[0].key == 'network' and not self.network_packet_busy:
+                self._load_network_packets()
         if isinstance(snapshot, ResearchUpdate):
             self._apply_mcp_research(result, snapshot)
             return
@@ -5453,6 +5459,7 @@ class HarmonyEmulatorApp:
         self._load_network_packets()
 
     def _poll_network_capture(self) -> None:
+        self.network_capturing = self.backend.network_capture_active
         if not self.network_capturing or self.network_packet_busy:
             return
         now = time.monotonic()

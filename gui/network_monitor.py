@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import ipaddress
+import os
 import re
 import shutil
 import struct
@@ -166,7 +167,7 @@ class NetworkMonitorProvider:
         if self.capturing:
             raise RuntimeError("A network capture is already running")
         self.capture_directory.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
+        stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
         destination = self.capture_directory / f"network-{stamp}.pcap"
         destination.unlink(missing_ok=True)
         with QmpClient(self.qmp_port) as qmp:
@@ -186,24 +187,25 @@ class NetworkMonitorProvider:
     def stop_capture(self,) -> Path | None:
         if not self.capturing:
             return self.capture_path
-        try:
-            with QmpClient(self.qmp_port) as qmp:
-                qmp.execute("object-del", {"id": CAPTURE_OBJECT_ID})
-        finally:
-            self.capturing = False
+        with QmpClient(self.qmp_port) as qmp:
+            qmp.execute("object-del", {"id": CAPTURE_OBJECT_ID})
+        self.capturing = False
         return self.capture_path
 
-    def packets(self,) -> PacketSnapshot:
+    def packets(self, *, max_bytes: int | None = None) -> PacketSnapshot:
         if self.capture_path is None or not self.capture_path.is_file():
             return PacketSnapshot((), 0, 0, "")
-        packets, total = self._read_pcap(self.capture_path)
+        packets, total = self._read_pcap(self.capture_path, max_bytes=max_bytes)
         return PacketSnapshot(tuple(packets), total, max(0, total - len(packets)), str(self.capture_path))
 
     @staticmethod
-    def _read_pcap(path: Path,) -> tuple[list[NetworkPacket], int]:
+    def _read_pcap(path: Path, *, max_bytes: int | None = None) -> tuple[list[NetworkPacket], int]:
         packets: list[NetworkPacket] = []
         total = 0
         with path.open("rb") as capture:
+            limit = os.fstat(capture.fileno()).st_size
+            if max_bytes is not None and limit > max_bytes:
+                raise RuntimeError('PCAP exceeds the MCP analysis limit; use the GUI to export and analyze it')
             header = capture.read(24)
             if len(header) < 24:
                 return packets, total
@@ -218,11 +220,13 @@ class NetworkMonitorProvider:
                 byte_order, divisor = ">", 1_000_000_000
             else:
                 raise RuntimeError("The QEMU capture returned an unsupported PCAP header")
-            while True:
+            while capture.tell() + 16 <= limit:
                 record = capture.read(16)
                 if len(record) < 16:
                     break
                 seconds, fraction, included, original = struct.unpack(f"{byte_order}IIII", record)
+                if included > limit - capture.tell():
+                    break
                 frame = capture.read(included)
                 if len(frame) < included:
                     break

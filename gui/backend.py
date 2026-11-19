@@ -80,6 +80,9 @@ class EmulatorBackend:
         self._diagnostics_lock = threading.Lock()
         self._device_lock = threading.Lock()
         self._capture_lock = threading.RLock()
+        self._network_lock = threading.RLock()
+        self._mcp_network_capture = None
+        self._network_monitor_runtime: RuntimeSnapshot | None = None
         self._mcp_captures: dict[str, tuple[str, RuntimeSnapshot, object]] = {}
         self._application_manager: ApplicationManagerProvider | None = None
         self._arkui_inspector: ArkUiInspectorProvider | None = None
@@ -486,6 +489,11 @@ class EmulatorBackend:
 
     def network_monitor(self,) -> NetworkMonitorProvider:
 
+        with self._network_lock:
+            return self._get_network_monitor()
+
+    def _get_network_monitor(self,) -> NetworkMonitorProvider:
+
         snapshot = self.runtime_snapshot()
 
         if not snapshot.running:
@@ -506,6 +514,7 @@ class EmulatorBackend:
                 self.root / "runtime" / "captures",
 
             )
+            self._network_monitor_runtime = snapshot
 
         return self._network_monitor
 
@@ -520,23 +529,73 @@ class EmulatorBackend:
 
     def start_network_capture(self,) -> Path:
 
-        return self.network_monitor().start_capture()
+        with self._network_lock:
+            path = self.network_monitor().start_capture()
+            self._network_monitor_runtime = self.runtime_snapshot()
+            return path
 
     def stop_network_capture(self,) -> Path | None:
 
-        if self._network_monitor is None:
+        with self._network_lock:
+            if self._network_monitor is None:
+                return None
+            return self._network_monitor.stop_capture()
 
-            return None
+    @property
+    def network_capture_active(self) -> bool:
 
-        return self._network_monitor.stop_capture()
+        provider = self._network_monitor
+        return provider is not None and provider.capturing
 
-    def network_packets(self,) -> PacketSnapshot:
+    def network_packets(self, *, expected_runtime: RuntimeSnapshot | None = None) -> PacketSnapshot:
+
+        if expected_runtime is not None:
+            self.require_runtime(expected_runtime)
+            if self._network_monitor is not None and (
+                self._network_monitor_runtime is None
+                or self.runtime_identity(self._network_monitor_runtime) != self.runtime_identity(expected_runtime)
+            ):
+                raise RuntimeError('The network capture belongs to another runtime; start a new capture')
 
         if self._network_monitor is None:
 
             return PacketSnapshot((), 0, 0, "")
 
+        if expected_runtime is not None:
+            return self._network_monitor.packets(max_bytes=64 * 1024 * 1024)
         return self._network_monitor.packets()
+
+    def control_network_capture(self, action: str, expected: RuntimeSnapshot, *, session_id: str = '') -> dict:
+
+        if action not in {'start', 'status', 'stop'}:
+            raise ValueError('Unsupported network capture command')
+        if not self._network_lock.acquire(blocking=False):
+            raise RuntimeError('Another network capture operation is in progress')
+        try:
+            self.require_runtime(expected)
+            if action == 'start':
+                provider = self.network_monitor()
+                if provider.capturing:
+                    raise RuntimeError('A network capture is already active; stop it through its owner first')
+                path = provider.start_capture()
+                self._network_monitor_runtime = expected
+                session_id = uuid4().hex
+                self._mcp_network_capture = (session_id, expected, provider, path)
+            else:
+                owner = self._mcp_network_capture
+                provider = self._network_monitor
+                if owner is None or owner[0] != session_id or owner[2] is not provider or owner[3] != provider.capture_path:
+                    raise ValueError('Network session is not owned by MCP or has been replaced')
+                if self.runtime_identity(owner[1]) != self.runtime_identity(expected):
+                    raise RuntimeError('Network session belongs to another runtime')
+                if action == 'stop' and provider.capturing:
+                    provider.stop_capture()
+            self.require_runtime(expected)
+            return {'kind': 'network', 'session_id': session_id,
+                    'state': 'Running' if provider.capturing else 'Stopped',
+                    'state_source': 'Provider state, not an independent QMP health check'}
+        finally:
+            self._network_lock.release()
 
     @staticmethod
     def export_network_packets(destination: Path, snapshot: PacketSnapshot,) -> Path:

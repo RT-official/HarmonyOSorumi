@@ -165,6 +165,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                         'research_get_logs', 'research_get_syscalls', 'research_get_kernel_events',
                         'research_start_logs', 'research_start_syscalls', 'research_start_kernel_events',
                         'research_control_capture',
+                        'research_start_network_capture', 'research_control_network_capture', 'research_get_network_packets',
                     })
                     self.assertEqual(len((await client.list_resources()).resources), 3)
                     state = await client.call_tool('manager_get_state', {})
@@ -325,6 +326,41 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                     ):
                         with self.subTest(tool=name):
                             self.assertTrue((await client.call_tool(name, arguments)).isError)
+                    self.assertEqual(len(self.calls), count)
+
+    async def test_network_tools_require_guest_permission_and_fixed_commands(self):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        commands = [
+            ('research_start_network_capture', {'instance_id': 'test'}, 'start-network'),
+            ('research_control_network_capture', {'instance_id': 'test', 'session_id': 'a' * 32,
+                                                  'action': 'stop'}, 'control-network'),
+            ('research_get_network_packets', {'instance_id': 'test', 'protocol': 'QUIC'}, 'research-packets'),
+        ]
+        self.service.bridge.control_enabled = True
+        async with self.client() as http:
+            async with streamable_http_client(self.service.endpoint, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+                    self.assertTrue(tools['research_get_network_packets'].annotations.readOnlyHint)
+                    self.assertTrue(tools['research_start_network_capture'].annotations.destructiveHint)
+                    self.assertTrue(tools['research_control_network_capture'].annotations.destructiveHint)
+                    for name, arguments, action in commands:
+                        self.assertTrue((await client.call_tool(name, arguments)).isError)
+                    self.assertEqual(self.calls, [])
+                    self.service.bridge.guest_enabled = True
+                    self.service.bridge.control_enabled = False
+                    for name, arguments, action in commands:
+                        self.assertFalse((await client.call_tool(name, arguments)).isError)
+                        self.assertEqual(self.calls[-1][0], action)
+                    count = len(self.calls)
+                    for name, arguments in (
+                        ('research_get_network_packets', {'instance_id': 'test', 'protocol': 'Unknown'}),
+                        ('research_control_network_capture', {'instance_id': 'test', 'session_id': 'a' * 32,
+                                                              'action': 'pause'}),
+                    ):
+                        self.assertTrue((await client.call_tool(name, arguments)).isError)
                     self.assertEqual(len(self.calls), count)
 
 

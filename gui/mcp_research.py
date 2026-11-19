@@ -18,9 +18,10 @@ from gui.syscall_trace import syscall_in_category
 
 
 RESEARCH_ACTIONS = frozenset({'processes', 'process-details', 'applications', 'application-details',
-                              'files', 'memory-maps', 'sockets', 'properties', 'logs', 'syscalls', 'kernel-events'})
+                              'files', 'memory-maps', 'sockets', 'properties', 'logs', 'syscalls', 'kernel-events', 'packets'})
 MAX_PAGE_BYTES = 65_536
 MAX_EVENT_ROWS = 10_000
+PACKET_PROTOCOLS = ('All protocols', 'TLS', 'QUIC', 'TCP', 'UDP', 'ICMP', 'ICMPv6', 'ARP')
 
 
 @dataclass(frozen=True)
@@ -97,12 +98,29 @@ class ResearchQueries:
                 raise ValueError('PID must be null or a positive integer')
         if action == 'kernel-events' and arguments.get('category', 'All events') not in RESEARCH_TOOL_BY_KEY['kernel-events'].options:
             raise ValueError('Unsupported kernel event category')
+        if action == 'packets' and arguments.get('protocol', 'All protocols') not in PACKET_PROTOCOLS:
+            raise ValueError('Unsupported packet protocol')
 
     def collect(self, action: str, identifier: str, expected: RuntimeSnapshot, arguments: dict[str, Any]):
         self.validate(action, arguments)
         query = arguments.get('query', '')
         metadata: dict[str, Any] = {'query': query}
-        if action == 'logs':
+        if action == 'packets':
+            snapshot = self.backend.network_packets(expected_runtime=expected)
+            protocol = arguments.get('protocol', 'All protocols')
+            matches = [item for item in snapshot.packets if item.matches(query, protocol)]
+            sections = {'entries': tuple(bounded_row({
+                'number': item.number, 'timestamp': item.timestamp, 'protocol': item.protocol,
+                'source': item.source, 'destination': item.destination, 'length': item.length, 'info': item.info,
+            }) for item in matches[-MAX_EVENT_ROWS:])}
+            metadata.update(protocol=protocol, source_total=snapshot.total, retained=len(snapshot.packets),
+                            provider_omitted=snapshot.dropped, matched=len(matches),
+                            window_omitted=max(0, len(matches) - MAX_EVENT_ROWS),
+                            capturing=self.backend.network_capture_active,
+                            scope='Packet metadata only; payload and host capture path are excluded',
+                            timestamp_basis='Provider host-local time of day, not a Unix timestamp',
+                            order='Oldest to newest within the latest matching window')
+        elif action == 'logs':
             snapshot = self.backend.harmony_log_snapshot(expected_runtime=expected)
             source = arguments.get('source', 'All sources')
             level = arguments.get('level', 'All levels')
@@ -240,7 +258,7 @@ class ResearchQueries:
             while len(self._records) >= 6:
                 self._records.popitem(last=False)
             self._records[record_id] = record
-        update = None if action in {'logs', 'syscalls', 'kernel-events'} else ResearchUpdate(action, snapshot)
+        update = None if action in {'logs', 'syscalls', 'kernel-events', 'packets'} else ResearchUpdate(action, snapshot)
         return self.page(record_id, identifier, next(iter(sections))), update
 
     def record(self, record_id: str, identifier: str) -> ResearchRecord:

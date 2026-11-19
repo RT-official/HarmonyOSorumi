@@ -236,6 +236,23 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
         return await bridge.request('control-capture', {'instance_id': instance_id, 'kind': kind,
                                                       'session_id': session_id, 'action': action})
 
+    @server.tool(annotations=destructive)
+    async def research_start_network_capture(instance_id: str) -> dict[str, Any]:
+        """Start an MCP-owned QEMU capture asynchronously. Writes a PCAP under the managed runtime directory."""
+        return await bridge.request('start-network', {'instance_id': instance_id})
+
+    @server.tool(annotations=destructive)
+    async def research_control_network_capture(instance_id: str, session_id: str,
+                                               action: Literal['status', 'stop'] = 'status') -> dict[str, Any]:
+        """Inspect or stop the exact MCP-owned network session. Replaced and GUI-owned captures are rejected."""
+        return await bridge.request('control-network', {'instance_id': instance_id, 'session_id': session_id, 'action': action})
+
+    @server.tool(annotations=read)
+    async def research_get_network_packets(instance_id: str, query: str = '',
+                                          protocol: Literal['All protocols', 'TLS', 'QUIC', 'TCP', 'UDP', 'ICMP', 'ICMPv6', 'ARP'] = 'All protocols') -> dict[str, Any]:
+        """Snapshot packet metadata asynchronously. No payload or PCAP transfer; captures over 64 MiB require GUI export."""
+        return await bridge.request('research-packets', {'instance_id': instance_id, 'query': query, 'protocol': protocol})
+
     @server.resource('kurumi://manager/state')
     async def manager_state() -> dict[str, Any]:
         """Current manager state."""
