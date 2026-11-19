@@ -192,6 +192,25 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
         return await bridge.request('research-results', {'instance_id': instance_id, 'snapshot_id': snapshot_id,
                                                       'section': section, 'offset': offset, 'limit': limit})
 
+    @server.tool(annotations=read)
+    async def research_get_logs(instance_id: str, query: str = '',
+                                 source: Literal['All sources', 'Hilog', 'Kernel', 'Services'] = 'All sources',
+                                 level: Literal['All levels', 'DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL'] = 'All levels') -> dict[str, Any]:
+        """Snapshot buffered logs asynchronously. Start a stream in Harmony Logs first; reading never changes capture state."""
+        return await bridge.request('research-logs', {'instance_id': instance_id, 'query': query, 'source': source, 'level': level})
+
+    @server.tool(annotations=read)
+    async def research_get_syscalls(instance_id: str, query: str = '', pid: int | None = None,
+                                     category: Literal['All syscalls', 'File I/O', 'Process', 'Memory', 'Network'] = 'All syscalls') -> dict[str, Any]:
+        """Snapshot buffered syscall events asynchronously, including decoded arguments. Start tracing in Syscall Tracing first."""
+        return await bridge.request('research-syscalls', {'instance_id': instance_id, 'query': query, 'pid': pid, 'category': category})
+
+    @server.tool(annotations=read)
+    async def research_get_kernel_events(instance_id: str, query: str = '',
+                                            category: Literal['All events', 'Process', 'Memory', 'IPC', 'Driver'] = 'All events') -> dict[str, Any]:
+        """Read buffered kernel tracepoints asynchronously. Start Kernel Events first; this query does not change tracing."""
+        return await bridge.request('research-kernel-events', {'instance_id': instance_id, 'query': query, 'category': category})
+
     @server.resource('kurumi://manager/state')
     async def manager_state() -> dict[str, Any]:
         """Current manager state."""

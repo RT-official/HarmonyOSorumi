@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timezone
 import json
 import threading
@@ -13,11 +13,14 @@ from gui.application_manager import BUNDLE_PATTERN
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.filesystem_explorer import normalize_remote_path
 from gui.research_tools import RESEARCH_TOOL_BY_KEY
+from gui.harmony_logs import LEVEL_CODES, STREAM_COMMANDS
+from gui.syscall_trace import syscall_in_category
 
 
 RESEARCH_ACTIONS = frozenset({'processes', 'process-details', 'applications', 'application-details',
-                              'files', 'memory-maps', 'sockets', 'properties'})
+                              'files', 'memory-maps', 'sockets', 'properties', 'logs', 'syscalls', 'kernel-events'})
 MAX_PAGE_BYTES = 65_536
+MAX_EVENT_ROWS = 10_000
 
 
 @dataclass(frozen=True)
@@ -81,12 +84,66 @@ class ResearchQueries:
             bundle = arguments.get('bundle', '')
             if not isinstance(bundle, str) or not 1 <= len(bundle) <= 256 or BUNDLE_PATTERN.fullmatch(bundle) is None:
                 raise ValueError('Invalid application bundle')
+        if action == 'logs':
+            if arguments.get('source', 'All sources') not in ('All sources', *STREAM_COMMANDS):
+                raise ValueError('Unsupported log source')
+            if arguments.get('level', 'All levels') not in ('All levels', *LEVEL_CODES):
+                raise ValueError('Unsupported log level')
+        if action == 'syscalls':
+            if arguments.get('category', 'All syscalls') not in RESEARCH_TOOL_BY_KEY['syscalls'].options:
+                raise ValueError('Unsupported syscall category')
+            pid = arguments.get('pid')
+            if pid is not None and (type(pid) is not int or not 1 <= pid <= 2_147_483_647):
+                raise ValueError('PID must be null or a positive integer')
+        if action == 'kernel-events' and arguments.get('category', 'All events') not in RESEARCH_TOOL_BY_KEY['kernel-events'].options:
+            raise ValueError('Unsupported kernel event category')
 
     def collect(self, action: str, identifier: str, expected: RuntimeSnapshot, arguments: dict[str, Any]):
         self.validate(action, arguments)
         query = arguments.get('query', '')
         metadata: dict[str, Any] = {'query': query}
-        if action == 'processes':
+        if action == 'logs':
+            snapshot = self.backend.harmony_log_snapshot(expected_runtime=expected)
+            source = arguments.get('source', 'All sources')
+            level = arguments.get('level', 'All levels')
+            matches = [item for item in snapshot.events if item.matches(query, source, level)]
+            sections = {'entries': tuple(bounded_row(asdict(item)) for item in matches[-MAX_EVENT_ROWS:])}
+            metadata.update(source=source, level=level, sources=list(snapshot.sources),
+                            timestamp_basis='Provider text: hilog guest calendar time or kernel uptime')
+        elif action == 'syscalls':
+            snapshot = self.backend.syscall_trace_snapshot(expected_runtime=expected)
+            category = arguments.get('category', 'All syscalls')
+            pid = arguments.get('pid')
+            value = query.strip().casefold()
+            matches = []
+            for event in snapshot.events:
+                item = replace(event, pathnames=list(event.pathnames), details=dict(event.details))
+                if (pid is not None and item.pid != pid) or not syscall_in_category(item.name, category):
+                    continue
+                decoded = item.arguments_text()
+                result = item.result_text()
+                if value and not any(value in str(field).casefold() for field in (
+                    item.process, item.pid, item.tid, item.name, item.number, decoded, result,
+                )):
+                    continue
+                matches.append(bounded_row({
+                    'timestamp': item.timestamp, 'process': item.process, 'pid': item.pid, 'tid': item.tid,
+                    'cpu': item.cpu, 'number': item.number, 'name': item.name,
+                    'arguments': decoded, 'raw_arguments': [hex(argument) for argument in item.arguments],
+                    'result': str(item.result) if item.result is not None else None,
+                    'decoded_result': result, 'duration_us': item.duration_us,
+                    'pending': item.result is None,
+                }))
+            sections = {'entries': tuple(matches[-MAX_EVENT_ROWS:])}
+            metadata.update(category=category, pid=pid, timestamp_basis='Guest trace clock seconds, not Unix time')
+        elif action == 'kernel-events':
+            snapshot = self.backend.kernel_event_snapshot(expected_runtime=expected)
+            category = arguments.get('category', 'All events')
+            matches = [item for item in snapshot.events if item.matches(query, category)]
+            sections = {'entries': tuple(bounded_row(asdict(item)) for item in matches[-MAX_EVENT_ROWS:])}
+            metadata.update(category=category, enabled_events=list(snapshot.enabled_events),
+                            timestamp_basis='Guest trace clock seconds, not Unix time')
+        elif action == 'processes':
             snapshot = self.backend.process_explorer().load()
             view = arguments.get('view', 'All states')
             rows = [bounded_row({**asdict(item), 'state_name': item.state_name})
@@ -166,6 +223,14 @@ class ResearchQueries:
                                               'ability_count': len(item.abilities)}) for item in snapshot.modules),
                 'permissions': tuple(bounded_row({'name': item}) for item in snapshot.permissions),
             }
+        if action in {'logs', 'syscalls', 'kernel-events'}:
+            metadata.update(bounded_row({
+                'state': snapshot.state, 'error': snapshot.error, 'received': snapshot.received,
+                'provider_dropped': snapshot.dropped, 'source_total': len(snapshot.events),
+                'matched': len(matches), 'window_omitted': max(0, len(matches) - MAX_EVENT_ROWS),
+                'order': 'Oldest to newest within the latest matching window',
+                'scope': 'Buffered observations only; no capture is started or changed',
+            }))
         if any(len(rows) > 10_000 for rows in sections.values()):
             raise RuntimeError('Research result exceeded the entry limit')
         metadata['captured_at'] = datetime.now(timezone.utc).isoformat()
@@ -175,7 +240,8 @@ class ResearchQueries:
             while len(self._records) >= 6:
                 self._records.popitem(last=False)
             self._records[record_id] = record
-        return self.page(record_id, identifier, next(iter(sections))), ResearchUpdate(action, snapshot)
+        update = None if action in {'logs', 'syscalls', 'kernel-events'} else ResearchUpdate(action, snapshot)
+        return self.page(record_id, identifier, next(iter(sections))), update
 
     def record(self, record_id: str, identifier: str) -> ResearchRecord:
         with self._lock:

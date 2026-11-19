@@ -94,6 +94,9 @@ class EmulatorBackend:
         self._research_workspace = ResearchWorkspace(self.root)
         self._screen_recording = ScreenRecordingProvider(self.root)
         self._syscall_trace: TracefsProvider | None = None
+        self._harmony_logs_runtime: RuntimeSnapshot | None = None
+        self._syscall_trace_runtime: RuntimeSnapshot | None = None
+        self._kernel_events_runtime: RuntimeSnapshot | None = None
         self._system_properties: SystemPropertyProvider | None = None
 
     @property
@@ -602,9 +605,18 @@ class EmulatorBackend:
             on_change=on_change,
 
         )
+        self._harmony_logs_runtime = snapshot
         self._harmony_logs.start(source)
 
-    def harmony_log_snapshot(self,) -> HarmonyLogSnapshot:
+    def harmony_log_snapshot(self, *, expected_runtime: RuntimeSnapshot | None = None) -> HarmonyLogSnapshot:
+
+        if expected_runtime is not None:
+            self.require_runtime(expected_runtime)
+            if self._harmony_logs is not None and (
+                self._harmony_logs_runtime is None
+                or self.runtime_identity(self._harmony_logs_runtime) != self.runtime_identity(expected_runtime)
+            ):
+                raise RuntimeError('The log buffer belongs to another runtime; start a stream for the current instance')
 
         if self._harmony_logs is None:
 
@@ -1170,9 +1182,18 @@ class EmulatorBackend:
             on_change=on_change,
 
         )
+        self._kernel_events_runtime = snapshot
         self._kernel_events.start(process_filter, category)
 
-    def kernel_event_snapshot(self,) -> KernelEventSnapshot:
+    def kernel_event_snapshot(self, *, expected_runtime: RuntimeSnapshot | None = None) -> KernelEventSnapshot:
+
+        if expected_runtime is not None:
+            self.require_runtime(expected_runtime)
+            if self._kernel_events is not None and (
+                self._kernel_events_runtime is None
+                or self.runtime_identity(self._kernel_events_runtime) != self.runtime_identity(expected_runtime)
+            ):
+                raise RuntimeError('The kernel event buffer belongs to another runtime; start a new monitor')
 
         if self._kernel_events is None:
 
@@ -1241,9 +1262,18 @@ class EmulatorBackend:
             on_change=on_change,
 
         )
+        self._syscall_trace_runtime = snapshot
         self._syscall_trace.start(process_filter, category)
 
-    def syscall_trace_snapshot(self,) -> TraceSnapshot:
+    def syscall_trace_snapshot(self, *, expected_runtime: RuntimeSnapshot | None = None) -> TraceSnapshot:
+
+        if expected_runtime is not None:
+            self.require_runtime(expected_runtime)
+            if self._syscall_trace is not None and (
+                self._syscall_trace_runtime is None
+                or self.runtime_identity(self._syscall_trace_runtime) != self.runtime_identity(expected_runtime)
+            ):
+                raise RuntimeError('The syscall buffer belongs to another runtime; start a trace for the current instance')
 
         if self._syscall_trace is None:
 

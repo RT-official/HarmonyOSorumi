@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 from gui.application_manager import ApplicationEntry, ApplicationSnapshot, ApplicationDetails, ApplicationAbility, ApplicationModule
 from gui.backend import EmulatorBackend, RuntimeSnapshot
@@ -20,6 +20,9 @@ from gui.process_explorer import ProcessEntry, ProcessSnapshot, ProcessDetails, 
 from gui.research_tools import RESEARCH_TOOL_BY_KEY
 from gui.store import GuiStore, InstanceRecord
 from gui.system_properties import SystemProperty, SystemPropertySnapshot
+from gui.harmony_logs import HarmonyLogEvent, HarmonyLogSnapshot
+from gui.syscall_trace import SyscallEvent, TraceSnapshot
+from gui.kernel_events import KernelEvent, KernelEventSnapshot
 
 
 class ResearchQueryTests(unittest.TestCase):
@@ -87,6 +90,20 @@ class ResearchQueryTests(unittest.TestCase):
             SystemProperty('Security', 'SELINUX', 'Permissive', 'guest security state'),
         ), ('param get', 'guest security state'))
         self.backend.load_system_properties = Mock(return_value=self.properties)
+        self.logs = HarmonyLogSnapshot('Running', (
+            HarmonyLogEvent('11-18 12:00:00.000', 'Hilog', 'INFO', 1, 1, 'abc', 'init', 'ready'),
+            HarmonyLogEvent('123.45', 'Kernel', 'ERROR', 2, 2, 'kmsg', 'test', 'failure'),
+        ), 5, 3, ('Hilog', 'Kernel'), '')
+        self.backend.harmony_log_snapshot = Mock(return_value=self.logs)
+        self.syscall = SyscallEvent(123.5, 'init', 1, 1, 0, 0, 'read', (3, 0x100000000000001, 20),
+                                    result=-9, duration_us=10.0)
+        self.trace = TraceSnapshot('Paused', (self.syscall,), 4, 3, '')
+        self.backend.syscall_trace_snapshot = Mock(return_value=self.trace)
+        self.kernel_events = KernelEventSnapshot('Running', (
+            KernelEvent(12.5, 'init', 1, 1, 0, 'Process', 'sched_process_exec', 'filename=/system/bin/sh'),
+            KernelEvent(13.0, 'service', 2, 3, 1, 'IPC', 'binder_transaction', 'transaction=42'),
+        ), 10, 8, ('sched/sched_process_exec', 'binder/binder_transaction'), '')
+        self.backend.kernel_event_snapshot = Mock(return_value=self.kernel_events)
         self.research = ResearchQueries(self.backend)
 
     def collect(self, action, **arguments):
@@ -246,6 +263,139 @@ class ResearchQueryTests(unittest.TestCase):
         app.memory_processes = (replace(self.memory_process, pid=2),)
         app._apply_mcp_research({'instance_id': 'test', 'result': result}, update)
         self.assertIsNone(app.memory_snapshot)
+
+    def test_logs_filter_buffered_events_without_changing_the_stream(self):
+        result, update = self.collect('logs', source='Kernel', level='ERROR', query='failure')
+        self.assertEqual(result['total'], 1)
+        self.assertEqual(result['entries'][0]['tag'], 'test')
+        self.assertEqual(result['metadata']['provider_dropped'], 3)
+        self.assertEqual(result['metadata']['state'], 'Running')
+        self.assertEqual(result['metadata']['source_total'], 2)
+        self.assertIsNone(update)
+        self.backend.harmony_log_snapshot.assert_called_once_with(expected_runtime=self.runtime)
+        self.assertEqual(self.collect('logs', source='Services')[0]['total'], 0)
+
+    def test_syscalls_include_decoding_and_lossless_registers(self):
+        result, update = self.collect('syscalls', category='File I/O', pid=1, query='read')
+        row = result['entries'][0]
+        self.assertEqual(row['raw_arguments'][1], '0x100000000000001')
+        self.assertEqual(row['result'], '-9')
+        self.assertIn('EBADF', row['decoded_result'])
+        self.assertFalse(row['pending'])
+        self.assertIn('fd=', row['arguments'])
+        self.assertIsNone(update)
+        self.assertEqual(self.collect('syscalls', pid=2)[0]['total'], 0)
+        self.assertEqual(self.collect('syscalls', category='Network')[0]['total'], 0)
+        self.backend.syscall_trace_snapshot.assert_called_with(expected_runtime=self.runtime)
+
+    def test_kernel_event_query_uses_existing_filters_and_reports_enabled_events(self):
+        result, update = self.collect('kernel-events', category='IPC', query='transaction')
+        self.assertEqual(result['total'], 1)
+        self.assertEqual(result['entries'][0]['name'], 'binder_transaction')
+        self.assertEqual(result['metadata']['enabled_events'], list(self.kernel_events.enabled_events))
+        self.assertEqual(result['metadata']['provider_dropped'], 8)
+        self.assertIsNone(update)
+        self.backend.kernel_event_snapshot.assert_called_once_with(expected_runtime=self.runtime)
+        self.assertEqual(self.collect('kernel-events', category='Memory')[0]['total'], 0)
+
+    def test_kernel_event_window_and_pages_are_stable(self):
+        self.backend.kernel_event_snapshot.return_value = replace(self.kernel_events, events=tuple(
+            replace(self.kernel_events.events[0], timestamp=float(index)) for index in range(10005)))
+        result, _ = self.collect('kernel-events')
+        self.assertEqual(result['metadata']['window_omitted'], 5)
+        self.assertEqual(result['entries'][0]['timestamp'], 5.0)
+        self.backend.kernel_event_snapshot.return_value = replace(self.kernel_events, events=())
+        page = self.research.page(result['snapshot_id'], 'test', offset=9999)
+        self.assertEqual(page['entries'][0]['timestamp'], 10004.0)
+
+    def test_unknown_kernel_category_is_rejected_before_reading_provider(self):
+        with self.assertRaises(ValueError):
+            self.collect('kernel-events', category='All syscalls')
+        self.backend.kernel_event_snapshot.assert_not_called()
+
+    def test_pending_syscalls_are_not_reported_as_successful(self):
+        self.backend.syscall_trace_snapshot.return_value = replace(
+            self.trace, events=(replace(self.syscall, result=None, duration_us=None),))
+        result, _ = self.collect('syscalls')
+        self.assertTrue(result['entries'][0]['pending'])
+        self.assertIsNone(result['entries'][0]['result'])
+
+    def test_stream_arguments_fail_before_snapshot_access(self):
+        for action, arguments in [('logs', {'source': 'Shell'}), ('logs', {'level': 'TRACE'}),
+                                  ('syscalls', {'category': 'Unknown'}), ('syscalls', {'pid': True}),
+                                  ('syscalls', {'pid': -1})]:
+            with self.subTest(action=action, arguments=arguments), self.assertRaises(ValueError):
+                self.collect(action, **arguments)
+        self.backend.harmony_log_snapshot.assert_not_called()
+        self.backend.syscall_trace_snapshot.assert_not_called()
+
+    def test_stream_snapshot_pages_do_not_change_when_provider_events_change(self):
+        result, _ = self.collect('syscalls')
+        self.syscall.result = 7
+        self.syscall.arguments = (0, 0, 0)
+        page = self.research.page(result['snapshot_id'], 'test')
+        self.assertEqual(page['entries'][0]['result'], '-9')
+        self.assertEqual(page['entries'][0]['raw_arguments'][0], '0x3')
+
+    def test_stream_window_reports_omitted_events_and_keeps_latest_matches(self):
+        self.backend.harmony_log_snapshot.return_value = replace(self.logs, events=tuple(
+            replace(self.logs.events[0], message=f'entry {index}') for index in range(10_005)))
+        result, _ = self.collect('logs')
+        self.assertEqual(result['total'], 10_000)
+        self.assertEqual(result['metadata']['matched'], 10_005)
+        self.assertEqual(result['metadata']['window_omitted'], 5)
+        self.assertEqual(result['entries'][0]['message'], 'entry 5')
+        last = self.research.page(result['snapshot_id'], 'test', offset=9999)
+        self.assertEqual(last['entries'][0]['message'], 'entry 10004')
+
+    def test_backend_rejects_stream_buffers_from_another_runtime(self):
+        for provider_name, runtime_name, method in [
+            ('_harmony_logs', '_harmony_logs_runtime', EmulatorBackend.harmony_log_snapshot),
+            ('_syscall_trace', '_syscall_trace_runtime', EmulatorBackend.syscall_trace_snapshot),
+            ('_kernel_events', '_kernel_events_runtime', EmulatorBackend.kernel_event_snapshot),
+        ]:
+            with self.subTest(provider=provider_name):
+                provider = Mock()
+                setattr(self.backend, provider_name, provider)
+                setattr(self.backend, runtime_name, replace(self.runtime, process_started_at=50))
+                with self.assertRaisesRegex(RuntimeError, 'another runtime'):
+                    method(self.backend, expected_runtime=self.runtime)
+                provider.snapshot.assert_not_called()
+                setattr(self.backend, runtime_name, self.runtime)
+                self.assertIs(method(self.backend, expected_runtime=self.runtime), provider.snapshot.return_value)
+
+    def test_unstarted_streams_return_stopped_empty_snapshots(self):
+        for method in (EmulatorBackend.harmony_log_snapshot, EmulatorBackend.syscall_trace_snapshot, EmulatorBackend.kernel_event_snapshot):
+            result = method(self.backend, expected_runtime=self.runtime)
+            self.assertEqual(result.state, 'Stopped')
+            self.assertEqual(result.events, ())
+
+    def test_manual_stream_starts_record_the_runtime_origin(self):
+        binary = self.root / 'hdc'
+        binary.touch()
+        for provider_class, method, origin, arguments in (
+            ('HarmonyLogProvider', 'start_harmony_logs', '_harmony_logs_runtime', ('Kernel',)),
+            ('TracefsProvider', 'start_syscall_trace', '_syscall_trace_runtime', ('', 'File I/O')),
+            ('KernelEventProvider', 'start_kernel_events', '_kernel_events_runtime', ('', 'Process')),
+        ):
+            with self.subTest(provider=provider_class), \
+                 patch.object(EmulatorBackend, 'hdc_binary', new_callable=PropertyMock, return_value=binary), \
+                 patch('gui.backend.' + provider_class) as provider:
+                getattr(self.backend, method)(*arguments, Mock())
+                self.assertIs(getattr(self.backend, origin), self.runtime)
+                provider.return_value.start.assert_called_once_with(*arguments)
+
+    def test_legacy_gui_snapshot_calls_do_not_require_runtime_origin(self):
+        for provider_name, method in (
+            ('_harmony_logs', EmulatorBackend.harmony_log_snapshot),
+            ('_syscall_trace', EmulatorBackend.syscall_trace_snapshot),
+            ('_kernel_events', EmulatorBackend.kernel_event_snapshot),
+        ):
+            with self.subTest(provider=provider_name):
+                provider = Mock()
+                setattr(self.backend, provider_name, provider)
+                self.assertIs(method(self.backend), provider.snapshot.return_value)
+
 
     def test_pagination_uses_one_stable_snapshot(self):
         self.process_provider.load.return_value = replace(self.processes, processes=tuple(replace(self.process, pid=n + 1) for n in range(105)))

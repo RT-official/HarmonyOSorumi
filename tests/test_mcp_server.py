@@ -162,6 +162,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                         'research_list_processes', 'research_get_process_details', 'research_list_applications',
                         'research_get_application_details', 'research_list_files', 'research_get_memory_maps',
                         'research_list_sockets', 'research_list_system_properties', 'research_get_results',
+                        'research_get_logs', 'research_get_syscalls', 'research_get_kernel_events',
                     })
                     self.assertEqual(len((await client.list_resources()).resources), 3)
                     state = await client.call_tool('manager_get_state', {})
@@ -259,6 +260,9 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
             ('research_list_sockets', {'instance_id': 'test'}, 'research-sockets'),
             ('research_list_system_properties', {'instance_id': 'test'}, 'research-properties'),
             ('research_get_results', {'instance_id': 'test', 'snapshot_id': 'snapshot'}, 'research-results'),
+            ('research_get_logs', {'instance_id': 'test'}, 'research-logs'),
+            ('research_get_syscalls', {'instance_id': 'test'}, 'research-syscalls'),
+            ('research_get_kernel_events', {'instance_id': 'test'}, 'research-kernel-events'),
         ]
         self.service.bridge.control_enabled = True
         async with self.client() as http:
