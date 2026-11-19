@@ -27,7 +27,7 @@ class LocalAccess:
 
 
 def create_mcp_app(bridge: CommandBridge, token: str, port: int):
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.fastmcp import FastMCP, Image
     from mcp.server.transport_security import TransportSecuritySettings
     from mcp.types import ToolAnnotations
 
@@ -35,6 +35,8 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
         'HarmonyOS Kurumi',
         instructions='Control the running Kurumi manager. List instance IDs and Research tools first. '
                      'GUI control must be enabled locally. Close a Research dialog before navigating. '
+                     'Guest access requires a separate local permission. Guest commands return operation IDs; '
+                     'poll them before using results. UI snapshots expire and are invalidated after actions. '
                      'This server does not expose shell commands or instance deletion.',
         host='127.0.0.1', port=port, stateless_http=True, json_response=True, log_level='WARNING',
         max_request_body_size=65_536,
@@ -46,6 +48,7 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
     )
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
     control = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+    destructive = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
 
     @server.tool(annotations=read)
     async def manager_get_state() -> dict[str, Any]:
@@ -86,6 +89,55 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
     async def manager_set_research_filter(query: str = '', option: int = 0) -> dict[str, Any]:
         """Filter the current supported Research view using the listed option index."""
         return await bridge.request('filter-research', {'query': query, 'option': option})
+
+    @server.tool(annotations=read)
+    async def instance_get_runtime(instance_id: str) -> dict[str, Any]:
+        """Read instance runtime and the GUI's HDC indicator. Requires local guest access."""
+        return await bridge.request('runtime', {'instance_id': instance_id})
+
+    @server.tool(annotations=control)
+    async def instance_start(instance_id: str) -> dict[str, Any]:
+        """Start a registered instance asynchronously. Poll the operation, then inspect guest readiness separately."""
+        return await bridge.request('start-instance', {'instance_id': instance_id})
+
+    @server.tool(annotations=destructive)
+    async def instance_stop(instance_id: str) -> dict[str, Any]:
+        """Stop exactly the requested active instance. Unsaved guest state may be lost. Poll the operation ID."""
+        return await bridge.request('stop-instance', {'instance_id': instance_id})
+
+    @server.tool(annotations=read)
+    async def manager_get_operation(operation_id: str) -> dict[str, Any]:
+        """Poll a guest operation until Succeeded or Failed. Requires local guest access."""
+        return await bridge.request('get-operation', {'operation_id': operation_id})
+
+    @server.tool(annotations=control)
+    async def guest_capture_screen(instance_id: str) -> dict[str, Any]:
+        """Capture the guest display asynchronously. After success use guest_get_screenshot."""
+        return await bridge.request('capture-screen', {'instance_id': instance_id})
+
+    @server.tool(annotations=read, structured_output=False)
+    async def guest_get_screenshot(operation_id: str) -> Any:
+        """Return the PNG from a completed capture operation; host file paths are not accepted."""
+        result = await bridge.request('get-screenshot', {'operation_id': operation_id})
+        return Image(data=result['data'], format='png')
+
+    @server.tool(annotations=control)
+    async def guest_inspect_ui(instance_id: str, bundle: str = '') -> dict[str, Any]:
+        """Inspect ArkUI asynchronously. Success returns a snapshot ID and the first page of nodes."""
+        return await bridge.request('inspect-ui', {'instance_id': instance_id, 'bundle': bundle})
+
+    @server.tool(annotations=read)
+    async def guest_get_ui_nodes(instance_id: str, snapshot_id: str, offset: int = 0, limit: int = 50, query: str = '') -> dict[str, Any]:
+        """Read up to 100 nodes from a recent UI snapshot, filtered by text or component identity."""
+        return await bridge.request('ui-nodes', {'instance_id': instance_id, 'snapshot_id': snapshot_id,
+                                               'offset': offset, 'limit': limit, 'query': query})
+
+    @server.tool(annotations=destructive)
+    async def guest_perform_ui_action(instance_id: str, snapshot_id: str, node_key: str,
+                                     action: Literal['click', 'double-click', 'long-click', 'input-text'], text: str = '') -> dict[str, Any]:
+        """Act on a verified recent ArkUI node. This can change guest or website state. Inspect again afterwards."""
+        return await bridge.request('ui-action', {'instance_id': instance_id, 'snapshot_id': snapshot_id,
+                                                'node_key': node_key, 'action': action, 'text': text})
 
     @server.resource('kurumi://manager/state')
     async def manager_state() -> dict[str, Any]:
@@ -134,7 +186,7 @@ class McpService:
     def endpoint(self) -> str:
         return f'http://127.0.0.1:{self.port}/mcp'
 
-    def start(self, port: int, allow_control: bool = False) -> None:
+    def start(self, port: int, allow_control: bool = False, allow_guest: bool = False) -> None:
         if self.active:
             raise RuntimeError('Local MCP is already running')
         if not self.available():
@@ -158,6 +210,7 @@ class McpService:
         self._stop.clear()
         self.bridge = CommandBridge(self.handler)
         self.bridge.control_enabled = allow_control
+        self.bridge.guest_enabled = allow_guest
         self.bridge.enable()
 
         def run():

@@ -60,6 +60,31 @@ class DeviceAccessTests(unittest.TestCase):
                 raise ValueError('failed')
         self.assertFalse(self.backend.device_busy)
 
+    def test_manual_device_actions_share_the_operation_guard(self):
+        destination = self.root / 'screen.png'
+        operations = [
+            lambda: self.backend.inspect_arkui(),
+            lambda: self.backend.perform_arkui_action(None, 'click'),
+            lambda: self.backend.set_arkui_property(None, 'text', 'value'),
+            lambda: self.backend.capture_arkui_node(None, destination),
+            lambda: self.backend.replay_input_events([]),
+            lambda: self.backend.capture_screen(destination),
+            lambda: self.backend.create_snapshot('test', 'snapshot', ''),
+            lambda: self.backend.restore_snapshot('test', None),
+            lambda: self.backend.delete_snapshot('test', None),
+            lambda: self.backend.apply_provisioning_profile(None),
+        ]
+        with patch.object(self.backend, 'arkui_inspector') as arkui, \
+             patch.object(self.backend, 'input_recording') as recording, \
+             patch.object(self.backend, 'snapshot_provider') as snapshots, \
+             patch.object(self.backend, '_apply_provisioning_profile') as provisioning:
+            with self.backend.device_access():
+                for index, operation in enumerate(operations):
+                    with self.subTest(operation=index), self.assertRaisesRegex(RuntimeError, 'in progress'):
+                        operation()
+        for provider in (arkui, recording, snapshots, provisioning):
+            provider.assert_not_called()
+
     def test_synchronous_start_failure_releases_the_guard(self):
         self.backend.run_cli.side_effect = OSError('Cannot start CLI')
         with self.assertRaisesRegex(OSError, 'Cannot start CLI'):

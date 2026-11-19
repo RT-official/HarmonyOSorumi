@@ -66,12 +66,13 @@ class ServiceValidationTests(unittest.TestCase):
                          patch('gui.mcp_server.socket.socket', side_effect=listener), \
                          patch(target, side_effect=RuntimeError('Cannot start worker')):
                         with self.assertRaisesRegex(RuntimeError, 'Unable to start local MCP worker'):
-                            service.start(port, True)
+                            service.start(port, True, True)
                     self.assertFalse(service.active)
                     self.assertIsNone(service._thread)
                     self.assertEqual(service.state, 'Failed')
                     self.assertEqual(service.token, '')
                     self.assertFalse(service.bridge.control_enabled)
+                    self.assertFalse(service.bridge.guest_enabled)
                     self.assertTrue(all(item.fileno() == -1 for item in listeners))
                     service.stop()
                     with create_socket() as probe:
@@ -155,6 +156,9 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                         'manager_get_state', 'manager_list_instances', 'manager_list_research_tools',
                         'manager_navigate', 'manager_select_instance', 'manager_open_research',
                         'manager_close_research', 'manager_set_research_filter',
+                        'instance_get_runtime', 'instance_start', 'instance_stop', 'manager_get_operation',
+                        'guest_capture_screen', 'guest_get_screenshot', 'guest_inspect_ui',
+                        'guest_get_ui_nodes', 'guest_perform_ui_action',
                     })
                     self.assertEqual(len((await client.list_resources()).resources), 3)
                     state = await client.call_tool('manager_get_state', {})
@@ -196,6 +200,48 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
         async with httpx.AsyncClient() as client:
             response = await client.post(self.service.endpoint, json={}, headers={'Authorization': f'Bearer {previous}'})
             self.assertEqual(response.status_code, 401)
+
+    async def test_guest_permission_is_separate_and_unsafe_actions_are_rejected(self):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        self.service.bridge.control_enabled = True
+        async with self.client() as http:
+            async with streamable_http_client(self.service.endpoint, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    self.assertTrue((await client.call_tool('instance_start', {'instance_id': 'test'})).isError)
+                    self.assertEqual(self.calls, [])
+                    self.service.bridge.control_enabled = False
+                    self.service.bridge.guest_enabled = True
+                    self.assertFalse((await client.call_tool('instance_start', {'instance_id': 'test'})).isError)
+                    self.assertEqual(self.calls[-1], ('start-instance', {'instance_id': 'test'}))
+                    count = len(self.calls)
+                    invalid = await client.call_tool('guest_perform_ui_action', {
+                        'instance_id': 'test', 'snapshot_id': 'snapshot', 'node_key': '0', 'action': 'shell'})
+                    self.assertTrue(invalid.isError)
+                    self.assertEqual(len(self.calls), count)
+                    self.service.bridge.guest_enabled = False
+                    self.assertTrue((await client.call_tool('guest_capture_screen', {'instance_id': 'test'})).isError)
+
+    async def test_screenshot_is_returned_as_png_content(self):
+        import base64
+        from io import BytesIO
+        from PIL import Image
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        data = BytesIO()
+        Image.new('RGB', (20, 20)).save(data, format='PNG')
+        self.service.bridge.handler = lambda *_: {'data': data.getvalue()}
+        self.service.bridge.guest_enabled = True
+        async with self.client() as http:
+            async with streamable_http_client(self.service.endpoint, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    result = await client.call_tool('guest_get_screenshot', {'operation_id': 'capture'})
+                    self.assertFalse(result.isError)
+                    self.assertEqual(result.content[0].type, 'image')
+                    self.assertEqual(result.content[0].mimeType, 'image/png')
+                    self.assertEqual(base64.b64decode(result.content[0].data), data.getvalue())
 
 
 if __name__ == '__main__':

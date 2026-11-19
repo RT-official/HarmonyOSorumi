@@ -4,15 +4,19 @@ import asyncio
 from concurrent.futures import Future
 from dataclasses import dataclass
 import queue
+from pathlib import Path
 import threading
 import time
 from typing import Any, Callable
 
 from gui.research_tools import RESEARCH_TOOL_BY_KEY, RESEARCH_TOOLS
+from gui.mcp_guest import GuestOperations
 
 
 READ_ACTIONS = frozenset({'state', 'instances', 'research-tools'})
 CONTROL_ACTIONS = frozenset({'navigate', 'select-instance', 'open-research', 'close-research', 'filter-research'})
+GUEST_ACTIONS = frozenset({'runtime', 'start-instance', 'stop-instance', 'capture-screen',
+                           'inspect-ui', 'ui-action', 'ui-nodes', 'get-operation', 'get-screenshot'})
 
 
 @dataclass
@@ -30,6 +34,7 @@ class CommandBridge:
         self.handler = handler
         self.timeout = timeout
         self.control_enabled = False
+        self.guest_enabled = False
         self._active = False
         self._queue: queue.Queue[PendingCommand] = queue.Queue(maxsize=64)
         self._lock = threading.Lock()
@@ -40,7 +45,7 @@ class CommandBridge:
             self._active = True
 
     async def request(self, action: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
-        if action not in READ_ACTIONS | CONTROL_ACTIONS:
+        if action not in READ_ACTIONS | CONTROL_ACTIONS | GUEST_ACTIONS:
             raise ValueError('Unknown manager action')
         result: Future = Future()
         command = PendingCommand(action, dict(arguments or {}), result, time.monotonic() + self.timeout)
@@ -72,6 +77,8 @@ class CommandBridge:
                     raise RuntimeError('Manager request expired or MCP was disabled')
                 if command.action in CONTROL_ACTIONS and not self.control_enabled:
                     raise PermissionError('GUI control is disabled in Settings')
+                if command.action in GUEST_ACTIONS and not self.guest_enabled:
+                    raise PermissionError('Guest access is disabled in Settings')
                 value = self.handler(command.action, command.arguments)
             except Exception as error:
                 command.result.set_exception(error)
@@ -82,6 +89,7 @@ class CommandBridge:
         with self._lock:
             self._active = False
             self.control_enabled = False
+            self.guest_enabled = False
             while True:
                 try:
                     command = self._queue.get_nowait()
@@ -104,6 +112,8 @@ class ManagerControl:
 
     def __init__(self, app: Any):
         self.app = app
+        self.guest = GuestOperations(app.backend, app.store,
+                                     lambda result, snapshot: app.events.put(('mcp-operation', (result, snapshot))))
 
     def state(self) -> dict[str, Any]:
         app = self.app
@@ -120,6 +130,7 @@ class ManagerControl:
             'research_filter': app.research_filter if research else '',
             'research_option': (app.http_proxy_protocol if research.key == 'http-proxy' else app.research_option) if research else 0,
             'close_pending': app.mcp_close_pending,
+            'guest_operation_busy': self.guest.busy,
             'runtime': {
                 'running': app.status_snapshot.running,
                 'instance_id': active.id if active else None,
@@ -131,6 +142,8 @@ class ManagerControl:
 
     def handle(self, action: str, arguments: dict[str, Any]) -> dict[str, Any]:
         app = self.app
+        if action in GUEST_ACTIONS:
+            return self._guest_command(action, arguments)
         if action == 'state':
             return self.state()
         if action == 'instances':
@@ -196,6 +209,29 @@ class ManagerControl:
             getattr(app, method)(spec)
         app.store.add_activity('info', 'MCP manager action', action)
         return self.state()
+
+    def _guest_command(self, action: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if action == 'get-operation':
+            return self.guest.operation(arguments.get('operation_id', ''))
+        if action == 'get-screenshot':
+            return self.guest.screenshot(arguments.get('operation_id', ''))
+        identifier = arguments.get('instance_id', '')
+        if action == 'runtime':
+            instance = self.guest.instance(identifier)
+            current = self.app.backend.runtime_snapshot()
+            active = current.running and Path(current.config).resolve() == Path(instance.config).resolve()
+            return {'instance_id': identifier, 'running': active,
+                    'bootstrap': current.bootstrap if active else 'Stopped',
+                    'hdc': self.app.tool_status.get('hdc', 'Unknown') if active else 'Unavailable',
+                    'hdc_source': 'GUI status snapshot',
+                    'operation_busy': self.guest.busy or self.app.backend.device_busy}
+        if action == 'ui-nodes':
+            return self.guest.nodes(arguments.get('snapshot_id', ''), identifier,
+                                    arguments.get('offset', 0), arguments.get('limit', 50), arguments.get('query', ''))
+        operations = {'start-instance': 'start', 'stop-instance': 'stop', 'capture-screen': 'capture',
+                      'inspect-ui': 'inspect', 'ui-action': 'ui-action'}
+        options = {key: value for key, value in arguments.items() if key != 'instance_id'}
+        return self.guest.submit(operations[action], identifier, **options)
 
     def _instance_index(self, identifier: Any) -> int:
         for index, instance in enumerate(self.app.instances):

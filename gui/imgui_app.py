@@ -333,6 +333,8 @@ class HarmonyEmulatorApp:
         self.mcp = McpService(self.mcp_controller.handle)
         self.mcp_port = 18765
         self.mcp_allow_control = False
+        self.mcp_allow_guest = False
+        self.mcp_last_operation = None
         self.mcp_error = ''
         self.mcp_close_pending = False
 
@@ -467,6 +469,7 @@ class HarmonyEmulatorApp:
 
     def _before_exit(self,) -> None:
 
+        self.mcp_controller.guest.close()
         try:
             self.mcp.stop()
         except RuntimeError:
@@ -1630,14 +1633,14 @@ class HarmonyEmulatorApp:
     def _render_mcp_settings(self) -> None:
 
         service = self.mcp
-        imgui.begin_child('local-mcp-settings', (0.0, 180.0), imgui.ChildFlags_.borders)
+        imgui.begin_child('local-mcp-settings', (0.0, 210.0), imgui.ChildFlags_.borders)
         self._section_header('Model Context Protocol')
         changed, enabled = imgui.checkbox('Enable local MCP', service.active)
         if changed:
             self.mcp_error = ''
             try:
                 if enabled:
-                    service.start(self.mcp_port, self.mcp_allow_control)
+                    service.start(self.mcp_port, self.mcp_allow_control, self.mcp_allow_guest)
                 else:
                     service.stop()
                 self.store.add_activity('info', 'Local MCP', 'Enabled' if enabled else 'Disabled')
@@ -1648,6 +1651,10 @@ class HarmonyEmulatorApp:
         service.bridge.control_enabled = self.mcp_allow_control
         imgui.same_line()
         imgui.text_colored(palette(self.dark)['muted'], service.state)
+        _, self.mcp_allow_guest = imgui.checkbox('Allow guest access', self.mcp_allow_guest)
+        if imgui.is_item_hovered():
+            imgui.set_tooltip('Control instances, capture the display and interact with ArkUI')
+        service.bridge.guest_enabled = self.mcp_allow_guest
         imgui.begin_disabled(service.active)
         imgui.set_next_item_width(130.0)
         _, self.mcp_port = imgui.input_int('Local port', self.mcp_port, 0, 0)
@@ -1661,6 +1668,9 @@ class HarmonyEmulatorApp:
         if imgui.button(f'{fa.ICON_FA_KEY}  Copy token'):
             imgui.set_clipboard_text(service.token)
         imgui.end_disabled()
+        operation = self.mcp_controller.guest.current or self.mcp_last_operation
+        if operation is not None:
+            imgui.text(f"{operation['action']} | {operation['state']} | {operation['operation_id'][:8]}")
         error = self.mcp_error or service.error
         if error:
             imgui.push_style_color(imgui.Col_.text, palette(self.dark)['error'])
@@ -2481,6 +2491,27 @@ class HarmonyEmulatorApp:
             elif event == "workspace-import":
 
                 self._complete_workspace_import(*payload)
+
+            elif event == 'mcp-operation':
+
+                self._complete_mcp_operation(*payload)
+
+    def _complete_mcp_operation(self, result: dict, snapshot: ArkUiSnapshot | None) -> None:
+
+        self.mcp_last_operation = result
+        self._reload_data()
+        self._request_status(force=True)
+        self._toast(f"MCP {result['action']}: {result['state']}", 'error' if result['state'] == 'Failed' else 'success')
+        if snapshot is None or self.arkui_busy or self.modal_name != 'Research Tool':
+            return
+        spec, instance = self.modal_payload
+        if spec.key != 'arkui' or instance.id != result['instance_id']:
+            return
+        try:
+            self.mcp_controller.guest.layout(result['result']['snapshot_id'], instance.id)
+        except (RuntimeError, ValueError):
+            return
+        self._complete_arkui(True, snapshot)
 
     def _run_backend(
 

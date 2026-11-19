@@ -851,19 +851,23 @@ class EmulatorBackend:
 
     def inspect_arkui(self, bundle: str = "", include_fonts: bool = False, separate_windows: bool = False,) -> ArkUiSnapshot:
 
-        return self.arkui_inspector().inspect(bundle, include_fonts, separate_windows)
+        with self.device_access():
+            return self.arkui_inspector().inspect(bundle, include_fonts, separate_windows)
 
     def perform_arkui_action(self, node: ArkUiNode, action: str, text: str = "",) -> None:
 
-        self.arkui_inspector().perform(node, action, text)
+        with self.device_access():
+            self.arkui_inspector().perform(node, action, text)
 
     def set_arkui_property(self, node: ArkUiNode, name: str, value: str,) -> None:
 
-        self.arkui_inspector().set_property(node, name, value)
+        with self.device_access():
+            self.arkui_inspector().set_property(node, name, value)
 
     def capture_arkui_node(self, node: ArkUiNode, destination: Path,) -> Path:
 
-        return self.arkui_inspector().capture(node, destination)
+        with self.device_access():
+            return self.arkui_inspector().capture(node, destination)
 
     @staticmethod
     def export_arkui(destination: Path, snapshot: ArkUiSnapshot,) -> Path:
@@ -925,11 +929,13 @@ class EmulatorBackend:
 
     def replay_input_events(self, events: list[InputEvent],) -> int:
 
-        return self.input_recording().replay(events)
+        with self.device_access():
+            return self.input_recording().replay(events)
 
     def capture_screen(self, destination: Path,) -> Path:
 
-        return self.input_recording().capture_screen(destination)
+        with self.device_access():
+            return self.input_recording().capture_screen(destination)
 
     @staticmethod
     def export_input_recording(destination: Path, events: list[InputEvent],) -> Path:
@@ -966,15 +972,18 @@ class EmulatorBackend:
 
     def create_snapshot(self, instance_id: str, name: str, description: str,) -> SnapshotEntry:
 
-        return self.snapshot_provider(instance_id).create(name, description)
+        with self.device_access():
+            return self.snapshot_provider(instance_id).create(name, description)
 
     def restore_snapshot(self, instance_id: str, snapshot: SnapshotEntry,) -> None:
 
-        self.snapshot_provider(instance_id).restore(snapshot)
+        with self.device_access():
+            self.snapshot_provider(instance_id).restore(snapshot)
 
     def delete_snapshot(self, instance_id: str, snapshot: SnapshotEntry,) -> None:
 
-        self.snapshot_provider(instance_id).delete(snapshot)
+        with self.device_access():
+            self.snapshot_provider(instance_id).delete(snapshot)
 
     def snapshot_provider(self, instance_id: str,) -> SnapshotProvider:
 
@@ -1012,6 +1021,15 @@ class EmulatorBackend:
         self._provisioning_store.delete(identifier)
 
     def apply_provisioning_profile(
+        self,
+        profile: ProvisioningProfile,
+        progress: Callable[[str], None] | None = None,
+    ) -> ProvisioningResult:
+
+        with self.device_access():
+            return self._apply_provisioning_profile(profile, progress)
+
+    def _apply_provisioning_profile(
         self,
         profile: ProvisioningProfile,
         progress: Callable[[str], None] | None = None,

@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.imgui_app import HarmonyEmulatorApp
-from gui.mcp_control import CommandBridge, CONTROL_ACTIONS, ManagerControl
+from gui.mcp_control import CommandBridge, CONTROL_ACTIONS, GUEST_ACTIONS, ManagerControl
 from gui.research_tools import RESEARCH_TOOL_BY_KEY
 from gui.store import GuiStore, InstanceRecord
 from imgui_bundle import imgui
@@ -57,6 +57,28 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.handler.assert_not_called()
 
+    async def test_guest_access_is_independent_and_applies_to_all_guest_actions(self):
+        self.bridge.enable()
+        self.bridge.control_enabled = True
+        for action in sorted(GUEST_ACTIONS):
+            with self.subTest(action=action), self.assertRaises(PermissionError):
+                await self.request(action)
+        self.handler.assert_not_called()
+        self.bridge.control_enabled = False
+        self.bridge.guest_enabled = True
+        self.assertEqual(await self.request('runtime'), {'ok': True})
+
+    async def test_revocation_rejects_queued_guest_requests(self):
+        self.bridge.enable()
+        self.bridge.guest_enabled = True
+        task = asyncio.create_task(self.bridge.request('ui-action', {}))
+        await asyncio.sleep(0)
+        self.bridge.guest_enabled = False
+        self.bridge.drain()
+        with self.assertRaisesRegex(PermissionError, 'Guest access'):
+            await task
+        self.handler.assert_not_called()
+
     async def test_expired_requests_never_execute(self):
         self.bridge.enable()
         with self.assertRaisesRegex(RuntimeError, 'deadline'):
@@ -77,12 +99,14 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_stop_rejects_pending_requests_and_resets_permission(self):
         self.bridge.enable()
         self.bridge.control_enabled = True
+        self.bridge.guest_enabled = True
         task = asyncio.create_task(self.bridge.request('state'))
         await asyncio.sleep(0)
         self.bridge.close()
         with self.assertRaisesRegex(RuntimeError, 'stopped'):
             await task
         self.assertFalse(self.bridge.control_enabled)
+        self.assertFalse(self.bridge.guest_enabled)
 
     async def test_handler_failure_does_not_break_subsequent_requests(self):
         self.bridge.enable()
@@ -93,7 +117,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_actions_are_rejected_before_queueing(self):
         self.bridge.enable()
-        for action in ('shell', 'start-instance', 'workspace-note'):
+        for action in ('shell', 'workspace-note'):
             with self.subTest(action=action), self.assertRaises(ValueError):
                 await self.bridge.request(action)
 
@@ -174,6 +198,7 @@ class ManagerControlTests(unittest.TestCase):
     def test_defaults_are_off_and_runtime_is_a_gui_snapshot(self):
         self.assertFalse(self.app.mcp.active)
         self.assertFalse(self.app.mcp_allow_control)
+        self.assertFalse(self.app.mcp_allow_guest)
         self.app.status_snapshot = RuntimeSnapshot(True, config=self.app.instances[0].config)
         state = self.control.state()['runtime']
         self.assertEqual(state['instance_id'], 'device')
