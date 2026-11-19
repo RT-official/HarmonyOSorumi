@@ -278,6 +278,17 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
                                                          'flow_id': flow_id, 'include_bodies': include_bodies,
                                                          'include_sensitive_headers': include_sensitive_headers})
 
+    @server.tool(annotations=read)
+    async def research_list_qemu_devices(instance_id: str, query: str = '',
+                                         view: Literal['All buses', 'VirtIO', 'PCI', 'Platform'] = 'All buses') -> dict[str, Any]:
+        """Read QEMU device observations asynchronously. Uses fixed queries, no guest shell or arbitrary monitor commands."""
+        return await bridge.request('research-qemu-devices', {'instance_id': instance_id, 'query': query, 'view': view})
+
+    @server.tool(annotations=read)
+    async def research_get_qemu_device(instance_id: str, snapshot_id: str, device_id: str) -> dict[str, Any]:
+        """Read cached device details from a recent inventory. Does not issue new QMP commands or alter devices."""
+        return await bridge.request('research-qemu-device', {'instance_id': instance_id, 'snapshot_id': snapshot_id, 'device_id': device_id})
+
     @server.resource('kurumi://manager/state')
     async def manager_state() -> dict[str, Any]:
         """Current manager state."""

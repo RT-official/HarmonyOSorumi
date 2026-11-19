@@ -2535,7 +2535,8 @@ class HarmonyEmulatorApp:
                    'application-details': ('applications', 'application_details_busy'),
                    'files': ('filesystem', 'filesystem_busy'), 'memory-maps': ('memory', 'memory_busy'),
                    'sockets': ('network', 'network_busy'), 'properties': ('properties', 'properties_busy'),
-                   'crashes': ('crashes', 'crash_busy'), 'crash-report': ('crashes', 'crash_busy')}
+                   'crashes': ('crashes', 'crash_busy'), 'crash-report': ('crashes', 'crash_busy'),
+                   'qemu-devices': ('qemu-devices', 'qemu_devices_busy')}
         target, busy = targets[update.kind]
         if spec.key != target or getattr(self, busy):
             return
@@ -2566,6 +2567,8 @@ class HarmonyEmulatorApp:
                 self._complete_network_sockets(True, snapshot)
         elif update.kind == 'properties':
             self._complete_system_properties(True, snapshot)
+        elif update.kind == 'qemu-devices':
+            self._complete_qemu_devices(True, snapshot)
         elif update.kind == 'crashes':
             self.crash_snapshot = snapshot
             self.crash_selected = None

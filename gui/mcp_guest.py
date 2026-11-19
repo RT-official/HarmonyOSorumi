@@ -98,7 +98,7 @@ class GuestOperations:
                 raise RuntimeError('An instance is already running')
         else:
             _, expected = self.runtime(identifier)
-            if action != 'stop' and expected.bootstrap != 'Ready':
+            if action not in {'stop', 'qemu-devices', 'qemu-device'} and expected.bootstrap != 'Ready':
                 raise RuntimeError('Wait for guest preparation before using guest tools')
         if action in RESEARCH_ACTIONS:
             self.research.validate(action, arguments)
