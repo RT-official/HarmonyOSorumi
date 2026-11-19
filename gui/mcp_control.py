@@ -16,7 +16,10 @@ from gui.mcp_guest import GuestOperations
 READ_ACTIONS = frozenset({'state', 'instances', 'research-tools'})
 CONTROL_ACTIONS = frozenset({'navigate', 'select-instance', 'open-research', 'close-research', 'filter-research'})
 GUEST_ACTIONS = frozenset({'runtime', 'start-instance', 'stop-instance', 'capture-screen',
-                           'inspect-ui', 'ui-action', 'ui-nodes', 'get-operation', 'get-screenshot'})
+                           'inspect-ui', 'ui-action', 'ui-nodes', 'get-operation', 'get-screenshot',
+                           'research-processes', 'research-process-details', 'research-applications',
+                           'research-application-details', 'research-files', 'research-results',
+                           'research-memory-maps', 'research-sockets', 'research-properties'})
 
 
 @dataclass
@@ -216,6 +219,10 @@ class ManagerControl:
         if action == 'get-screenshot':
             return self.guest.screenshot(arguments.get('operation_id', ''))
         identifier = arguments.get('instance_id', '')
+        if action == 'research-results':
+            return self.guest.research.page(arguments.get('snapshot_id', ''), identifier,
+                                            arguments.get('section', 'entries'), arguments.get('offset', 0),
+                                            arguments.get('limit', 50))
         if action == 'runtime':
             instance = self.guest.instance(identifier)
             current = self.app.backend.runtime_snapshot()
@@ -229,7 +236,11 @@ class ManagerControl:
             return self.guest.nodes(arguments.get('snapshot_id', ''), identifier,
                                     arguments.get('offset', 0), arguments.get('limit', 50), arguments.get('query', ''))
         operations = {'start-instance': 'start', 'stop-instance': 'stop', 'capture-screen': 'capture',
-                      'inspect-ui': 'inspect', 'ui-action': 'ui-action'}
+                      'inspect-ui': 'inspect', 'ui-action': 'ui-action',
+                      'research-processes': 'processes', 'research-process-details': 'process-details',
+                      'research-applications': 'applications', 'research-application-details': 'application-details',
+                      'research-files': 'files', 'research-memory-maps': 'memory-maps',
+                      'research-sockets': 'sockets', 'research-properties': 'properties'}
         options = {key: value for key, value in arguments.items() if key != 'instance_id'}
         return self.guest.submit(operations[action], identifier, **options)
 

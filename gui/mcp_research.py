@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+from collections import OrderedDict
+from dataclasses import asdict, dataclass, fields
+from datetime import datetime, timezone
+import json
+import threading
+import time
+from typing import Any
+from uuid import uuid4
+
+from gui.application_manager import BUNDLE_PATTERN
+from gui.backend import EmulatorBackend, RuntimeSnapshot
+from gui.filesystem_explorer import normalize_remote_path
+from gui.research_tools import RESEARCH_TOOL_BY_KEY
+
+
+RESEARCH_ACTIONS = frozenset({'processes', 'process-details', 'applications', 'application-details',
+                              'files', 'memory-maps', 'sockets', 'properties'})
+MAX_PAGE_BYTES = 65_536
+
+
+@dataclass(frozen=True)
+class ResearchUpdate:
+    kind: str
+    snapshot: Any
+
+
+@dataclass(frozen=True)
+class ResearchRecord:
+    instance_id: str
+    runtime: RuntimeSnapshot
+    kind: str
+    sections: dict[str, tuple[dict[str, Any], ...]]
+    metadata: dict[str, Any]
+    expires_at: float
+
+
+def bounded_row(values: dict[str, Any]) -> dict[str, Any]:
+    result = {}
+    truncated = []
+    for key, value in values.items():
+        if isinstance(value, str) and len(value) > 512:
+            result[key] = value[:512]
+            truncated.append(key)
+        else:
+            result[key] = value
+    if truncated:
+        result['truncated_fields'] = truncated
+    return result
+
+
+class ResearchQueries:
+    def __init__(self, backend: EmulatorBackend):
+        self.backend = backend
+        self._records: OrderedDict[str, ResearchRecord] = OrderedDict()
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def validate(action: str, arguments: dict[str, Any]) -> None:
+        if action not in RESEARCH_ACTIONS:
+            raise ValueError('Unknown Research query')
+        query = arguments.get('query', '')
+        if not isinstance(query, str) or len(query) > 512 or '\x00' in query:
+            raise ValueError('Research query must be at most 512 characters without null characters')
+        if action in {'processes', 'applications', 'files', 'memory-maps', 'sockets', 'properties'}:
+            key = {'files': 'filesystem', 'memory-maps': 'memory', 'sockets': 'network'}.get(action, action)
+            default = RESEARCH_TOOL_BY_KEY[key].options[0]
+            if arguments.get('view', default) not in RESEARCH_TOOL_BY_KEY[key].options:
+                raise ValueError('Unsupported Research view')
+        if action == 'files':
+            path = arguments.get('path', '/')
+            if not isinstance(path, str) or not path.strip() or len(path) > 4096:
+                raise ValueError('Guest path must be a nonempty absolute POSIX path of at most 4096 characters')
+            normalize_remote_path(path)
+        if action in {'process-details', 'memory-maps'}:
+            pid = arguments.get('pid')
+            if type(pid) is not int or not 1 <= pid <= 2_147_483_647:
+                raise ValueError('PID must be a positive integer')
+        if action == 'application-details':
+            bundle = arguments.get('bundle', '')
+            if not isinstance(bundle, str) or not 1 <= len(bundle) <= 256 or BUNDLE_PATTERN.fullmatch(bundle) is None:
+                raise ValueError('Invalid application bundle')
+
+    def collect(self, action: str, identifier: str, expected: RuntimeSnapshot, arguments: dict[str, Any]):
+        self.validate(action, arguments)
+        query = arguments.get('query', '')
+        metadata: dict[str, Any] = {'query': query}
+        if action == 'processes':
+            snapshot = self.backend.process_explorer().load()
+            view = arguments.get('view', 'All states')
+            rows = [bounded_row({**asdict(item), 'state_name': item.state_name})
+                    for item in snapshot.processes if item.matches(query, view)]
+            sections = {'entries': tuple(rows)}
+            metadata.update(view=view, source_total=len(snapshot.processes), cpu_basis='Lifetime average from /proc')
+        elif action == 'applications':
+            snapshot = self.backend.application_manager().load()
+            view = arguments.get('view', 'All applications')
+            sections = {'entries': tuple(bounded_row(asdict(item)) for item in snapshot.applications if item.matches(query, view))}
+            metadata.update(view=view, source_total=len(snapshot.applications))
+        elif action == 'files':
+            snapshot = self.backend.filesystem().list_directory(normalize_remote_path(arguments.get('path', '/')))
+            view = arguments.get('view', 'All entries')
+            sections = {'entries': tuple(bounded_row({**asdict(item), 'type_name': item.type_name})
+                                         for item in snapshot.entries if item.matches(query, view))}
+            metadata.update(view=view, path=snapshot.path, source_total=len(snapshot.entries))
+        elif action == 'memory-maps':
+            provider = self.backend.memory_inspector()
+            selected = provider.resolve_process(str(arguments['pid']), provider.processes())
+            snapshot = provider.load_maps(selected)
+            current = provider.resolve_process(str(selected.pid), provider.processes())
+            if snapshot.process != selected or current != selected:
+                raise RuntimeError('The process changed during inspection; refresh and query it again')
+            view = arguments.get('view', 'All mappings')
+            value = query.strip().casefold()
+            sections = {'entries': tuple(bounded_row({
+                'start': hex(item.start), 'end': hex(item.end), 'offset': hex(item.offset),
+                'size': item.size, 'permissions': item.permissions, 'device': item.device,
+                'inode': item.inode, 'path': item.path, 'module': item.module,
+            }) for item in snapshot.regions if item.matches(view)
+                and (not value or value in item.path.casefold() or value in item.module.casefold()))}
+            metadata.update(process=bounded_row(asdict(selected)), view=view, source_total=len(snapshot.regions),
+                            mapped_bytes=snapshot.mapped_bytes, readable_bytes=snapshot.readable_bytes,
+                            address_format='Hexadecimal strings; no memory contents are read')
+        elif action == 'sockets':
+            snapshot = self.backend.network_monitor().load()
+            view = arguments.get('view', 'All protocols')
+            sections = {'entries': tuple(bounded_row(asdict(item)) for item in snapshot.sockets if item.matches(query, view))}
+            metadata.update(view=view, source_total=len(snapshot.sockets), tcp=snapshot.tcp, udp=snapshot.udp,
+                            unix=snapshot.unix, owned=snapshot.owned,
+                            scope='Socket metadata; not packet capture or connection history')
+        elif action == 'properties':
+            snapshot = self.backend.load_system_properties()
+            view = arguments.get('view', 'All namespaces')
+            sections = {'entries': tuple(bounded_row(asdict(item)) for item in snapshot.properties if item.matches(query, view))}
+            metadata.update(view=view, source_total=len(snapshot.properties), sources=list(snapshot.sources))
+        elif action == 'process-details':
+            provider = self.backend.process_explorer()
+            processes = provider.load().processes
+            selected = next((item for item in processes if item.pid == arguments['pid']), None)
+            if selected is None:
+                raise ValueError('Process was not found in the active guest')
+            snapshot = provider.details(selected)
+            if snapshot.pid != selected.pid or snapshot.name != selected.name or snapshot.command != selected.command:
+                raise RuntimeError('The process changed during inspection; refresh and query it again')
+            metadata.update(bounded_row({field.name: getattr(snapshot, field.name) for field in fields(snapshot)
+                                         if field.name not in {'threads', 'descriptors'}}))
+            sections = {'threads': tuple(bounded_row({**asdict(item), 'state_name': item.state_name}) for item in snapshot.threads),
+                        'descriptors': tuple(bounded_row(asdict(item)) for item in snapshot.descriptors)}
+        else:
+            provider = self.backend.application_manager()
+            applications = provider.load().applications
+            selected = next((item for item in applications if item.bundle == arguments['bundle']), None)
+            if selected is None:
+                raise ValueError('Application was not found in the active guest')
+            snapshot = provider.details(selected)
+            if snapshot.application.bundle != selected.bundle:
+                raise RuntimeError('Bundle metadata did not match the requested application')
+            metadata['application'] = bounded_row(asdict(snapshot.application))
+            metadata.update(bounded_row({field.name: getattr(snapshot, field.name) for field in fields(snapshot)
+                                         if field.name not in {'application', 'modules', 'abilities', 'permissions', 'raw'}}))
+            sections = {
+                'abilities': tuple(bounded_row(asdict(item)) for item in snapshot.abilities),
+                'modules': tuple(bounded_row({'name': item.name, 'main_ability': item.main_ability,
+                                              'hap_path': item.hap_path, 'module_type': item.module_type,
+                                              'ability_count': len(item.abilities)}) for item in snapshot.modules),
+                'permissions': tuple(bounded_row({'name': item}) for item in snapshot.permissions),
+            }
+        if any(len(rows) > 10_000 for rows in sections.values()):
+            raise RuntimeError('Research result exceeded the entry limit')
+        metadata['captured_at'] = datetime.now(timezone.utc).isoformat()
+        record_id = uuid4().hex
+        record = ResearchRecord(identifier, expected, action, sections, metadata, time.monotonic() + 120)
+        with self._lock:
+            while len(self._records) >= 6:
+                self._records.popitem(last=False)
+            self._records[record_id] = record
+        return self.page(record_id, identifier, next(iter(sections))), ResearchUpdate(action, snapshot)
+
+    def record(self, record_id: str, identifier: str) -> ResearchRecord:
+        with self._lock:
+            record = self._records.get(record_id)
+        if record is None or record.instance_id != identifier or time.monotonic() >= record.expires_at:
+            raise ValueError('Research result expired; collect a new snapshot')
+        self.backend.require_runtime(record.runtime)
+        return record
+
+    def page(self, record_id: str, identifier: str, section: str = 'entries', offset: int = 0, limit: int = 50) -> dict[str, Any]:
+        if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError('Use a nonnegative offset and a limit between 1 and 100')
+        record = self.record(record_id, identifier)
+        if section not in record.sections:
+            raise ValueError('Unknown result section; use a section listed in available_sections')
+        rows = record.sections[section]
+        result = {'snapshot_id': record_id, 'instance_id': identifier, 'kind': record.kind,
+                  'section': section, 'available_sections': list(record.sections),
+                  'metadata': record.metadata, 'total': len(rows), 'entries': [], 'next_offset': None}
+        size = len(json.dumps(result, ensure_ascii=False).encode('utf-8')) + 32
+        if size > MAX_PAGE_BYTES:
+            raise RuntimeError('Research metadata exceeded the page limit')
+        for row in rows[offset:offset + limit]:
+            row_size = len(json.dumps(row, ensure_ascii=False).encode('utf-8')) + 2
+            if size + row_size > MAX_PAGE_BYTES:
+                if not result['entries']:
+                    raise RuntimeError('Research entry exceeded the page limit')
+                break
+            result['entries'].append(row)
+            size += row_size
+        next_offset = offset + len(result['entries'])
+        result['next_offset'] = next_offset if next_offset < len(rows) else None
+        return result
+
+    def clear(self) -> None:
+        with self._lock:
+            self._records.clear()

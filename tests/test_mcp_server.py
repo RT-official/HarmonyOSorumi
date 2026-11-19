@@ -159,6 +159,9 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                         'instance_get_runtime', 'instance_start', 'instance_stop', 'manager_get_operation',
                         'guest_capture_screen', 'guest_get_screenshot', 'guest_inspect_ui',
                         'guest_get_ui_nodes', 'guest_perform_ui_action',
+                        'research_list_processes', 'research_get_process_details', 'research_list_applications',
+                        'research_get_application_details', 'research_list_files', 'research_get_memory_maps',
+                        'research_list_sockets', 'research_list_system_properties', 'research_get_results',
                     })
                     self.assertEqual(len((await client.list_resources()).resources), 3)
                     state = await client.call_tool('manager_get_state', {})
@@ -242,6 +245,42 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result.content[0].type, 'image')
                     self.assertEqual(result.content[0].mimeType, 'image/png')
                     self.assertEqual(base64.b64decode(result.content[0].data), data.getvalue())
+
+    async def test_research_reads_require_guest_permission_and_valid_views(self):
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+        queries = [
+            ('research_list_processes', {'instance_id': 'test'}, 'research-processes'),
+            ('research_get_process_details', {'instance_id': 'test', 'pid': 1}, 'research-process-details'),
+            ('research_list_applications', {'instance_id': 'test'}, 'research-applications'),
+            ('research_get_application_details', {'instance_id': 'test', 'bundle': 'test.app'}, 'research-application-details'),
+            ('research_list_files', {'instance_id': 'test', 'path': '/'}, 'research-files'),
+            ('research_get_memory_maps', {'instance_id': 'test', 'pid': 1}, 'research-memory-maps'),
+            ('research_list_sockets', {'instance_id': 'test'}, 'research-sockets'),
+            ('research_list_system_properties', {'instance_id': 'test'}, 'research-properties'),
+            ('research_get_results', {'instance_id': 'test', 'snapshot_id': 'snapshot'}, 'research-results'),
+        ]
+        self.service.bridge.control_enabled = True
+        async with self.client() as http:
+            async with streamable_http_client(self.service.endpoint, http_client=http) as (read, write, _):
+                async with ClientSession(read, write) as client:
+                    await client.initialize()
+                    discovered = {tool.name: tool for tool in (await client.list_tools()).tools}
+                    for name, arguments, action in queries:
+                        with self.subTest(tool=name):
+                            self.assertTrue(discovered[name].annotations.readOnlyHint)
+                            self.assertTrue((await client.call_tool(name, arguments)).isError)
+                    self.assertEqual(self.calls, [])
+                    self.service.bridge.guest_enabled = True
+                    self.service.bridge.control_enabled = False
+                    for name, arguments, action in queries:
+                        with self.subTest(tool=name):
+                            self.assertFalse((await client.call_tool(name, arguments)).isError)
+                            self.assertEqual(self.calls[-1][0], action)
+                    count = len(self.calls)
+                    invalid = await client.call_tool('research_list_sockets', {'instance_id': 'test', 'view': 'QUIC'})
+                    self.assertTrue(invalid.isError)
+                    self.assertEqual(len(self.calls), count)
 
 
 if __name__ == '__main__':

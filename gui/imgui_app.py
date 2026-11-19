@@ -31,6 +31,7 @@ from gui.kernel_events import KernelEventSnapshot
 from gui.memory_inspector import MAX_DUMP_SIZE, GuestProcess, MemoryMapSnapshot, MemoryRegion
 from gui.mcp_control import ManagerControl
 from gui.mcp_server import McpService
+from gui.mcp_research import ResearchUpdate
 from gui.network_monitor import NetworkPacket, NetworkSnapshot, NetworkSocket, PacketSnapshot
 from gui.process_explorer import ProcessDetails, ProcessEntry, ProcessSnapshot
 from gui.provisioning import ProvisioningProfile, ProvisioningResult, TELEPORT_RESOLUTION
@@ -1653,7 +1654,7 @@ class HarmonyEmulatorApp:
         imgui.text_colored(palette(self.dark)['muted'], service.state)
         _, self.mcp_allow_guest = imgui.checkbox('Allow guest access', self.mcp_allow_guest)
         if imgui.is_item_hovered():
-            imgui.set_tooltip('Control instances, capture the display and interact with ArkUI')
+            imgui.set_tooltip('Read guest Research data, control instances, capture the display and interact with ArkUI')
         service.bridge.guest_enabled = self.mcp_allow_guest
         imgui.begin_disabled(service.active)
         imgui.set_next_item_width(130.0)
@@ -2496,12 +2497,15 @@ class HarmonyEmulatorApp:
 
                 self._complete_mcp_operation(*payload)
 
-    def _complete_mcp_operation(self, result: dict, snapshot: ArkUiSnapshot | None) -> None:
+    def _complete_mcp_operation(self, result: dict, snapshot: ArkUiSnapshot | ResearchUpdate | None) -> None:
 
         self.mcp_last_operation = result
         self._reload_data()
         self._request_status(force=True)
         self._toast(f"MCP {result['action']}: {result['state']}", 'error' if result['state'] == 'Failed' else 'success')
+        if isinstance(snapshot, ResearchUpdate):
+            self._apply_mcp_research(result, snapshot)
+            return
         if snapshot is None or self.arkui_busy or self.modal_name != 'Research Tool':
             return
         spec, instance = self.modal_payload
@@ -2512,6 +2516,55 @@ class HarmonyEmulatorApp:
         except (RuntimeError, ValueError):
             return
         self._complete_arkui(True, snapshot)
+
+    def _apply_mcp_research(self, result: dict, update: ResearchUpdate) -> None:
+
+        if self.modal_name != 'Research Tool':
+            return
+        spec, instance = self.modal_payload
+        if instance.id != result['instance_id']:
+            return
+        targets = {'processes': ('processes', 'process_busy'), 'process-details': ('processes', 'process_details_busy'),
+                   'applications': ('applications', 'application_busy'),
+                   'application-details': ('applications', 'application_details_busy'),
+                   'files': ('filesystem', 'filesystem_busy'), 'memory-maps': ('memory', 'memory_busy'),
+                   'sockets': ('network', 'network_busy'), 'properties': ('properties', 'properties_busy')}
+        target, busy = targets[update.kind]
+        if spec.key != target or getattr(self, busy):
+            return
+        try:
+            self.mcp_controller.guest.research.record(result['result']['snapshot_id'], instance.id)
+        except (RuntimeError, ValueError):
+            return
+        snapshot = update.snapshot
+        if update.kind == 'processes':
+            self.process_snapshot = snapshot
+            self.process_selected = None
+            self.process_details = None
+            self.process_error = ''
+            self._filter_processes(spec)
+        elif update.kind == 'applications':
+            self.application_snapshot = snapshot
+            self.application_selected = None
+            self.application_details = None
+            self.application_error = ''
+            self._filter_applications(spec)
+        elif update.kind == 'files':
+            self._complete_filesystem(True, snapshot)
+        elif update.kind == 'memory-maps':
+            if self.memory_processes and self.memory_processes[self.memory_process_index] == snapshot.process:
+                self._complete_memory_maps(True, snapshot)
+        elif update.kind == 'sockets':
+            if self.network_view == 0:
+                self._complete_network_sockets(True, snapshot)
+        elif update.kind == 'properties':
+            self._complete_system_properties(True, snapshot)
+        elif update.kind == 'process-details':
+            if self.process_selected is not None and self.process_selected.pid == snapshot.pid:
+                self.process_details = snapshot
+                self.process_error = ''
+        elif self.application_selected is not None and self.application_selected.bundle == snapshot.application.bundle:
+            self._complete_application_details(True, snapshot.application.bundle, snapshot)
 
     def _run_backend(
 

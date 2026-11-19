@@ -16,6 +16,7 @@ from PIL import Image
 from gui.arkui_inspector import ArkUiNode, ArkUiSnapshot
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.store import GuiStore, InstanceRecord
+from gui.mcp_research import RESEARCH_ACTIONS, ResearchQueries
 
 
 @dataclass
@@ -53,6 +54,7 @@ class GuestOperations:
         self._layouts: OrderedDict[str, LayoutRecord] = OrderedDict()
         self._active = ''
         self._closed = False
+        self.research = ResearchQueries(backend)
 
     @property
     def busy(self) -> bool:
@@ -79,7 +81,7 @@ class GuestOperations:
 
     def submit(self, operation_name: str, identifier: str, **arguments) -> dict[str, Any]:
         action = operation_name
-        if action not in {'start', 'stop', 'capture', 'inspect', 'ui-action'}:
+        if action not in {'start', 'stop', 'capture', 'inspect', 'ui-action'} | RESEARCH_ACTIONS:
             raise ValueError('Unknown guest operation')
         instance = self.instance(identifier)
         expected = self.backend.runtime_snapshot()
@@ -90,6 +92,8 @@ class GuestOperations:
             _, expected = self.runtime(identifier)
             if action != 'stop' and expected.bootstrap != 'Ready':
                 raise RuntimeError('Wait for guest preparation before using guest tools')
+        if action in RESEARCH_ACTIONS:
+            self.research.validate(action, arguments)
         if action == 'inspect':
             bundle = arguments.get('bundle', '')
             if not isinstance(bundle, str) or len(bundle) > 256 or '\x00' in bundle:
@@ -198,6 +202,7 @@ class GuestOperations:
             raise RuntimeError('The device is still running after the stop request')
         with self._lock:
             self._layouts.clear()
+        self.research.clear()
         return {'running': current.running, 'bootstrap': current.bootstrap,
                 'bootstrap_complete': current.running and current.bootstrap == 'Ready'}
 
@@ -205,6 +210,9 @@ class GuestOperations:
         if job.action in {'start', 'stop'}:
             return self._transition(job.action, instance, expected), None, b''
         with self.backend.device_session(expected):
+            if job.action in RESEARCH_ACTIONS:
+                result, update = self.research.collect(job.action, instance.id, expected, arguments)
+                return result, update, b''
             if job.action == 'capture':
                 directory = self.backend.root / 'runtime' / 'gui' / 'mcp'
                 directory.mkdir(parents=True, exist_ok=True)
@@ -288,3 +296,4 @@ class GuestOperations:
         with self._lock:
             self._closed = True
             self._layouts.clear()
+        self.research.clear()

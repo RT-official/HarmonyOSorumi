@@ -139,6 +139,59 @@ def create_mcp_app(bridge: CommandBridge, token: str, port: int):
         return await bridge.request('ui-action', {'instance_id': instance_id, 'snapshot_id': snapshot_id,
                                                 'node_key': node_key, 'action': action, 'text': text})
 
+    @server.tool(annotations=read)
+    async def research_list_processes(instance_id: str, query: str = '',
+                                      view: Literal['All states', 'Running', 'Sleeping', 'Stopped', 'Zombie'] = 'All states') -> dict[str, Any]:
+        """Collect processes asynchronously. Poll the operation for a bounded page and snapshot ID."""
+        return await bridge.request('research-processes', {'instance_id': instance_id, 'query': query, 'view': view})
+
+    @server.tool(annotations=read)
+    async def research_get_process_details(instance_id: str, pid: int) -> dict[str, Any]:
+        """Read a current guest PID asynchronously, including paginated threads and descriptors."""
+        return await bridge.request('research-process-details', {'instance_id': instance_id, 'pid': pid})
+
+    @server.tool(annotations=read)
+    async def research_list_applications(instance_id: str, query: str = '',
+                                         view: Literal['All applications', 'Running', 'Stopped', 'System', 'User', 'Disabled'] = 'All applications') -> dict[str, Any]:
+        """Collect installed bundle metadata asynchronously using the Application Manager provider."""
+        return await bridge.request('research-applications', {'instance_id': instance_id, 'query': query, 'view': view})
+
+    @server.tool(annotations=read)
+    async def research_get_application_details(instance_id: str, bundle: str) -> dict[str, Any]:
+        """Read a bundle's normalized metadata, abilities, modules and permissions asynchronously."""
+        return await bridge.request('research-application-details', {'instance_id': instance_id, 'bundle': bundle})
+
+    @server.tool(annotations=read)
+    async def research_list_files(instance_id: str, path: str = '/', query: str = '',
+                                  view: Literal['All entries', 'Files', 'Directories', 'Links'] = 'All entries') -> dict[str, Any]:
+        """List a guest POSIX directory asynchronously. Does not read file contents or host paths."""
+        return await bridge.request('research-files', {'instance_id': instance_id, 'path': path, 'query': query, 'view': view})
+
+    @server.tool(annotations=read)
+    async def research_get_memory_maps(instance_id: str, pid: int, query: str = '',
+                                        view: Literal['All mappings', 'Readable', 'Writable', 'Executable'] = 'All mappings') -> dict[str, Any]:
+        """Read a current PID's mapping metadata asynchronously. Addresses are hex strings; no memory contents."""
+        return await bridge.request('research-memory-maps', {'instance_id': instance_id, 'pid': pid, 'query': query, 'view': view})
+
+    @server.tool(annotations=read)
+    async def research_list_sockets(instance_id: str, query: str = '',
+                                     view: Literal['All protocols', 'TCP', 'UDP', 'UNIX'] = 'All protocols') -> dict[str, Any]:
+        """Collect guest socket metadata and observed owners asynchronously. Does not capture packets."""
+        return await bridge.request('research-sockets', {'instance_id': instance_id, 'query': query, 'view': view})
+
+    @server.tool(annotations=read)
+    async def research_list_system_properties(instance_id: str, query: str = '',
+                                               view: Literal['All namespaces', 'System', 'Services', 'Mounts', 'Security'] = 'All namespaces') -> dict[str, Any]:
+        """Read guest properties and their sources asynchronously, without changing parameters or services."""
+        return await bridge.request('research-properties', {'instance_id': instance_id, 'query': query, 'view': view})
+
+    @server.tool(annotations=read)
+    async def research_get_results(instance_id: str, snapshot_id: str, section: str = 'entries',
+                                   offset: int = 0, limit: int = 50) -> dict[str, Any]:
+        """Read a bounded page from a recent Research result for the same guest runtime."""
+        return await bridge.request('research-results', {'instance_id': instance_id, 'snapshot_id': snapshot_id,
+                                                      'section': section, 'offset': offset, 'limit': limit})
+
     @server.resource('kurumi://manager/state')
     async def manager_state() -> dict[str, Any]:
         """Current manager state."""
