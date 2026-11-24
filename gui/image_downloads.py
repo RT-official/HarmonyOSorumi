@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import shutil
 import stat
 import threading
@@ -19,6 +20,7 @@ from gui.image_library import validate_image_files
 
 ACTIVE_DOWNLOAD_STATES = {"Queued", "Downloading", "Verifying", "Extracting", "Preparing", "Cancelling"}
 CHUNK_SIZE = 1024 * 1024
+RUNTIME_RESERVE_BYTES = 128 * 1024 * 1024
 
 
 class TransferStopped(Exception):
@@ -225,12 +227,45 @@ class ImageDownloader:
             cache.mkdir(parents=True, exist_ok=True)
             if destination.exists():
                 raise ValueError("The image destination already exists; remove or import it before downloading again")
-            required = image.size * 2 + image.unpacked_size
+            # Rebuild assembly/extraction, but retain verified parts and resumable bytes.
+            archive = cache / image.package_name
+            archive.unlink(missing_ok=True)
+            if staging.exists():
+                shutil.rmtree(staging)
+            verified_parts = set()
+            cached_bytes = 0
+            record.status = 'Verifying'
+            update(True)
+            for part in image.parts:
+                checkpoint()
+                target = cache / part.name
+                partial = target.with_name(target.name + '.partial')
+                retained = None
+                if target.is_file():
+                    if target.stat().st_size == part.size and digest_file(target) == part.sha256:
+                        verified_parts.add(part.order)
+                        retained = target
+                        partial.unlink(missing_ok=True)
+                    else:
+                        target.unlink()
+                if retained is None and partial.is_file():
+                    if partial.stat().st_size <= part.size:
+                        retained = partial
+                    else:
+                        partial.unlink()
+                if retained is not None:
+                    info = retained.stat()
+                    allocated = getattr(info, 'st_blocks', (info.st_size + 511) // 512) * 512
+                    cached_bytes += min(info.st_size, allocated)
+            download_required = image.size * 2 - cached_bytes
+            runtime_reserve = RUNTIME_RESERVE_BYTES if image.boot_supported and image.architecture == 'x86_64' and image.api == 18 else 0
+            image_required = image.unpacked_size + runtime_reserve
+            required = download_required + image_required
             if cache.stat().st_dev == destination.parent.stat().st_dev:
                 if shutil.disk_usage(cache).free < required:
                     raise OSError("Not enough free space to download, verify and extract this image")
-            elif (shutil.disk_usage(cache).free < image.size * 2 or
-                  shutil.disk_usage(destination.parent).free < image.unpacked_size):
+            elif (shutil.disk_usage(cache).free < download_required or
+                  shutil.disk_usage(destination.parent).free < image_required):
                 raise OSError("Not enough free space on the download or image volume")
             source = ReleaseSource()
             for part in image.parts:
@@ -238,12 +273,10 @@ class ImageDownloader:
                 record.status = "Verifying"
                 update(True)
                 target = cache / part.name
-                if target.is_file():
-                    if target.stat().st_size == part.size and digest_file(target) == part.sha256:
-                        record.downloaded += part.size
-                        update(True)
-                        continue
-                    target.unlink()
+                if part.order in verified_parts:
+                    record.downloaded += part.size
+                    update(True)
+                    continue
                 partial = target.with_name(target.name + '.partial')
                 offset = partial.stat().st_size if partial.is_file() else 0
                 if offset > part.size:
@@ -310,21 +343,29 @@ class ImageDownloader:
                 update(True)
                 prepare_runtime_ramdisk(staging / image.layout['source_ramdisk'], staging / image.layout['system'],
                                         staging / runtime_name, checkpoint)
-            checkpoint()
-            staging.rename(destination)
-            published = True
             installed = {key: str(destination / value) for key, value in image.layout.items()}
-            self.store.upsert_image(ImageRecord(
+            image_record = ImageRecord(
                 id=image.identifier, name=image.name, version=image.version, api=image.api,
                 architecture=image.architecture, directory=str(destination),
                 runtime_ramdisk=str(destination / runtime_name) if ready else "",
                 boot_supported=ready, **installed,
                 installed_at=datetime.now().astimezone().isoformat(timespec='seconds'),
-            ))
-            registered = True
-            record.status = "Complete"
-            record.progress = 1.0
-            self.store.add_activity('success', 'Image downloaded and verified', record.name)
+            )
+            # Cancellation and publication share this lock: an accepted cancel wins,
+            # otherwise callers observe Complete after registration finishes.
+            with self.lock:
+                checkpoint()
+                staging.rename(destination)
+                published = True
+                self.store.upsert_image(image_record)
+                registered = True
+                record.status = "Complete"
+                record.progress = 1.0
+                self.store.upsert_download(record)
+            try:
+                self.store.add_activity('success', 'Image downloaded and verified', record.name)
+            except (OSError, ValueError):
+                logging.getLogger(__name__).warning('Image installed but activity history could not be saved')
             shutil.rmtree(cache, ignore_errors=True)
         except TransferStopped:
             record.status = 'Cancelled' if cancel.is_set() else 'Paused'

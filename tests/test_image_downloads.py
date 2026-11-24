@@ -3,14 +3,16 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 import zipfile
 
-from gui.image_downloads import ImageDownloader, ReleaseSource, load_catalog
+from gui.image_downloads import ImageDownloader, ReleaseSource, load_catalog, RUNTIME_RESERVE_BYTES
 from gui.store import DownloadRecord, GuiStore, ImageRecord
 
 
@@ -518,6 +520,142 @@ class ImageDownloadTests(unittest.TestCase):
             record = self.run_transfer()
         self.assertEqual(record.status, 'Failed')
         self.assertIn('free space', record.error)
+
+    def test_resume_requires_space_only_for_remaining_bytes(self):
+        for verified in (True, False):
+            with self.subTest(verified=verified):
+                cache = self.root / 'downloads/.sample-image-parts'
+                cache.mkdir(parents=True, exist_ok=True)
+                name = 'sample.zip.part001' + ('' if verified else '.partial')
+                retained = self.parts[0] if verified else self.parts[0][:10]
+                (cache / name).write_bytes(retained)
+                entry = self.entry()
+                remaining = entry.size * 2 + entry.unpacked_size + RUNTIME_RESERVE_BYTES - len(retained)
+                with patch('gui.image_downloads.shutil.disk_usage') as usage:
+                    usage.return_value.free = remaining
+                    record = self.run_transfer()
+                self.assertEqual(record.status, 'Complete', record.error)
+                shutil.rmtree(Path(record.destination))
+
+    def test_resume_checks_download_and_image_volumes_separately(self):
+        cache = self.root / 'downloads/.sample-image-parts'
+        cache.mkdir(parents=True)
+        (cache / 'sample.zip.part001').write_bytes(self.parts[0])
+        entry = self.entry()
+        library = self.root / 'images'
+        original_stat = Path.stat
+        def separate_devices(path, *args, **kwargs):
+            result = original_stat(path, *args, **kwargs)
+            if path in (cache, library):
+                values = list(result)
+                values[2] = 10 if path == cache else 20
+                return os.stat_result(values)
+            return result
+        def space(path):
+            return type('Usage', (), {'free': entry.size * 2 - len(self.parts[0]) if path == cache
+                                     else entry.unpacked_size + RUNTIME_RESERVE_BYTES})()
+        with patch.object(Path, 'stat', separate_devices), patch('gui.image_downloads.shutil.disk_usage', side_effect=space):
+            record = self.run_transfer()
+        self.assertEqual(record.status, 'Complete', record.error)
+
+    def test_registration_failure_cleans_up_the_unpublished_image(self):
+        with patch.object(self.store, 'upsert_image', side_effect=OSError('Could not save image registry')):
+            record = self.run_transfer()
+        self.assertEqual(record.status, 'Failed')
+        self.assertEqual(self.store.images(), [])
+        self.assertFalse(Path(record.destination).exists())
+
+    def test_activity_failure_after_publication_preserves_complete_state(self):
+        with patch.object(self.store, 'add_activity', side_effect=OSError('History unavailable')):
+            record = self.run_transfer()
+        self.assertEqual(record.status, 'Complete', record.error)
+        self.assertEqual(len(self.store.images()), 1)
+        self.assertTrue(Path(record.destination).exists())
+
+    def test_invalid_cache_is_not_credited_toward_free_space(self):
+        cache = self.root / 'downloads/.sample-image-parts'
+        cache.mkdir(parents=True)
+        (cache / 'sample.zip.part001').write_bytes(b'x' * len(self.parts[0]))
+        entry = self.entry()
+        with patch('gui.image_downloads.shutil.disk_usage') as usage:
+            usage.return_value.free = entry.size * 2 + entry.unpacked_size + RUNTIME_RESERVE_BYTES - 1
+            record = self.run_transfer()
+        self.assertEqual(record.status, 'Failed')
+        self.assertIn('free space', record.error)
+        self.assertFalse((cache / 'sample.zip.part001').exists())
+
+    def test_sparse_partial_is_credited_only_for_allocated_bytes(self):
+        cache = self.root / 'downloads/.sample-image-parts'
+        cache.mkdir(parents=True)
+        partial = cache / 'sample.zip.part001.partial'
+        with partial.open('wb') as output:
+            output.truncate(10)
+        info = partial.stat()
+        if not hasattr(info, 'st_blocks') or info.st_blocks:
+            self.skipTest('Filesystem does not expose an unallocated sparse partial')
+        entry = self.entry()
+        with patch('gui.image_downloads.shutil.disk_usage') as usage:
+            usage.return_value.free = entry.size * 2 + entry.unpacked_size + RUNTIME_RESERVE_BYTES - 1
+            record = self.run_transfer()
+        self.assertEqual(record.status, 'Failed')
+        self.assertIn('free space', record.error)
+
+    def test_accepted_cancel_after_preparation_prevents_publication(self):
+        prepared, release, done = threading.Event(), threading.Event(), threading.Event()
+        prepare = self.prepare.side_effect
+        def hold(source, system, destination, checkpoint):
+            prepare(source, system, destination, checkpoint)
+            prepared.set()
+            self.assertTrue(release.wait(5))
+        self.prepare.side_effect = hold
+        def part_response(_source, _entry, part, offset=0):
+            return Response(self.parts[part.order - 1])
+        notifications = []
+        with patch.object(ReleaseSource, 'open', part_response):
+            record = self.downloader.start(self.entry(), lambda entry: done.set() if entry.status in {'Complete', 'Failed', 'Cancelled'} else None)
+            try:
+                self.assertTrue(prepared.wait(5))
+                self.downloader.cancel(record.id, lambda entry: notifications.append(entry.status))
+            finally:
+                release.set()
+            self.assertTrue(done.wait(5))
+        self.assertEqual(notifications, ['Cancelling'])
+        self.assertEqual(self.store.downloads()[0].status, 'Cancelled')
+        self.assertEqual(self.store.images(), [])
+        self.assertFalse(Path(record.destination).exists())
+
+    def test_cancel_waiting_for_publication_does_not_announce_cancelling(self):
+        registering, release, done, attempted, cancelled = (threading.Event() for _ in range(5))
+        register = self.store.upsert_image
+        def hold(image):
+            registering.set()
+            self.assertTrue(release.wait(5))
+            register(image)
+        def part_response(_source, _entry, part, offset=0):
+            return Response(self.parts[part.order - 1])
+        notifications = []
+        with patch.object(ReleaseSource, 'open', part_response), patch.object(self.store, 'upsert_image', side_effect=hold):
+            record = self.downloader.start(self.entry(), lambda entry: done.set() if entry.status in {'Complete', 'Failed', 'Cancelled'} else None)
+            def cancel():
+                attempted.set()
+                self.downloader.cancel(record.id, lambda entry: notifications.append(entry.status))
+                cancelled.set()
+            worker = threading.Thread(target=cancel)
+            try:
+                self.assertTrue(registering.wait(5))
+                worker.start()
+                self.assertTrue(attempted.wait(5))
+                self.assertFalse(cancelled.wait(0.05))
+            finally:
+                release.set()
+                if worker.ident is not None:
+                    worker.join(5)
+            self.assertTrue(done.wait(5))
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(notifications, [])
+        self.assertEqual(self.store.downloads()[0].status, 'Complete')
+        self.assertEqual(len(self.store.images()), 1)
+        self.assertTrue(Path(record.destination).exists())
 
     def test_existing_destination_is_not_deleted(self):
         target = self.root / 'images/sample-image'
