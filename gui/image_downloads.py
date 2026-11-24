@@ -7,14 +7,17 @@ import threading
 import time
 import zipfile
 from datetime import datetime
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
 from gui.image_catalog import CatalogImage, ReleaseSource, load_catalog, relative_path, safe_name
 from gui.store import DownloadRecord, GuiStore, ImageRecord
+from harmony.ramdisk import prepare_runtime_ramdisk
+from gui.image_library import validate_image_files
 
 
-ACTIVE_DOWNLOAD_STATES = {"Queued", "Downloading", "Verifying", "Extracting", "Cancelling"}
+ACTIVE_DOWNLOAD_STATES = {"Queued", "Downloading", "Verifying", "Extracting", "Preparing", "Cancelling"}
 CHUNK_SIZE = 1024 * 1024
 
 
@@ -300,11 +303,13 @@ class ImageDownloader:
                 shutil.rmtree(staging)
             staging.mkdir()
             self.extract(archive, staging, image, checkpoint)
-            runtime_ramdisk = self.root / 'assets/boot/ramdisk-generic.img'
             runtime_name = 'ramdisk-runtime.img'
-            ready = image.boot_supported and image.architecture == 'x86_64' and image.api == 18 and runtime_ramdisk.is_file()
+            ready = image.boot_supported and image.architecture == 'x86_64' and image.api == 18
             if ready:
-                shutil.copyfile(runtime_ramdisk, staging / runtime_name)
+                record.status = 'Preparing'
+                update(True)
+                prepare_runtime_ramdisk(staging / image.layout['source_ramdisk'], staging / image.layout['system'],
+                                        staging / runtime_name, checkpoint)
             checkpoint()
             staging.rename(destination)
             published = True
@@ -342,6 +347,46 @@ class ImageDownloader:
                 self.store.upsert_download(record)
                 self.transfers.pop(record.id, None)
             callback(record)
+
+    def prepare_installed(self, identifier: str, callback: Callable[[bool, str], None]) -> None:
+        catalog = next((entry for entry in load_catalog(self.root) if entry.identifier == identifier), None)
+        if catalog is None or not catalog.boot_supported or catalog.architecture != 'x86_64' or catalog.api != 18:
+            raise ValueError('This image has no supported runtime preparation')
+        image = next((entry for entry in self.store.images() if entry.id == identifier), None)
+        if image is None:
+            raise ValueError('Installed image was not found')
+        validate_image_files(replace(image, runtime_ramdisk=''))
+        key = f'image-{identifier}'
+        with self.lock:
+            if key in self.transfers:
+                raise ValueError('This image already has an active operation')
+            pause, cancel = threading.Event(), threading.Event()
+            self.transfers[key] = pause, cancel
+
+        def worker():
+            success, message = False, ''
+            try:
+                def checkpoint():
+                    if pause.is_set() or cancel.is_set():
+                        raise TransferStopped('Image preparation stopped')
+                destination = Path(image.directory) / 'ramdisk-runtime.img'
+                prepare_runtime_ramdisk(Path(image.source_ramdisk), Path(image.system), destination, checkpoint)
+                checkpoint()
+                self.store.upsert_image(replace(image, runtime_ramdisk=str(destination), boot_supported=True))
+                success, message = True, f'Prepared {image.version}'
+            except Exception as error:
+                message = str(error)
+            finally:
+                with self.lock:
+                    self.transfers.pop(key, None)
+            callback(success, message)
+
+        try:
+            threading.Thread(target=worker, name=f'prepare-{identifier}', daemon=True).start()
+        except Exception:
+            with self.lock:
+                self.transfers.pop(key, None)
+            raise
 
     @staticmethod
     def extract(archive, staging, image, checkpoint):

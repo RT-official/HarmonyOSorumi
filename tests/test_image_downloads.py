@@ -52,6 +52,13 @@ class ImageDownloadTests(unittest.TestCase):
         }]}
         self.save_catalog()
         self.downloader = ImageDownloader(self.root, self.store)
+        def prepare(source, system, destination, checkpoint):
+            self.assertTrue(source.is_file())
+            self.assertTrue(system.is_file())
+            checkpoint()
+            destination.write_bytes(b'runtime ramdisk')
+            return destination
+        self.prepare = self.enterContext(patch('gui.image_downloads.prepare_runtime_ramdisk', side_effect=prepare))
 
     def save_catalog(self):
         (self.root / 'downloads.json').write_text(json.dumps(self.document))
@@ -77,9 +84,6 @@ class ImageDownloadTests(unittest.TestCase):
         return self.store.downloads()[0]
 
     def test_full_download_verifies_extracts_and_registers_image(self):
-        asset = self.root / 'assets/boot/ramdisk-generic.img'
-        asset.parent.mkdir(parents=True)
-        asset.write_bytes(b'runtime ramdisk')
         record = self.run_transfer()
         self.assertEqual(record.status, 'Complete', record.error)
         image = self.store.images()[0]
@@ -88,6 +92,74 @@ class ImageDownloadTests(unittest.TestCase):
         for name, data in self.files.items():
             self.assertEqual((Path(image.directory) / name).read_bytes(), data)
         self.assertFalse((self.root / 'downloads/.sample-image-parts').exists())
+        self.prepare.assert_called_once()
+        self.assertFalse((self.root / 'assets/boot/ramdisk-generic.img').exists())
+
+    def test_runtime_preparation_failure_does_not_publish_or_register_image(self):
+        self.prepare.side_effect = ValueError('Unsupported ability library')
+        record = self.run_transfer()
+        self.assertEqual(record.status, 'Failed')
+        self.assertIn('Unsupported ability library', record.error)
+        self.assertEqual(self.store.images(), [])
+        self.assertFalse((self.root / 'images/sample-image').exists())
+
+    def test_existing_download_only_image_can_be_prepared_without_network(self):
+        record = self.run_transfer()
+        image = self.store.images()[0]
+        Path(image.runtime_ramdisk).unlink()
+        image.runtime_ramdisk, image.boot_supported = '', False
+        self.store.upsert_image(image)
+        finished, results = threading.Event(), []
+        with patch.object(ReleaseSource, 'open') as network:
+            self.downloader.prepare_installed(image.id, lambda success, message: (results.append((success, message)), finished.set()))
+            self.assertTrue(finished.wait(5))
+            network.assert_not_called()
+        self.assertTrue(results[0][0], results[0][1])
+        prepared = self.store.images()[0]
+        self.assertTrue(prepared.boot_supported)
+        self.assertEqual(Path(prepared.runtime_ramdisk).read_bytes(), b'runtime ramdisk')
+        self.assertEqual(self.store.downloads()[0].status, record.status)
+
+    def test_failed_preparation_preserves_existing_image_record(self):
+        self.run_transfer()
+        before = self.store.images()[0]
+        self.prepare.side_effect = ValueError('Unsupported system')
+        finished, results = threading.Event(), []
+        self.downloader.prepare_installed(before.id, lambda success, message: (results.append((success, message)), finished.set()))
+        self.assertTrue(finished.wait(5))
+        self.assertEqual(results, [(False, 'Unsupported system')])
+        self.assertEqual(self.store.images()[0], before)
+        self.assertFalse(self.downloader.transfers)
+
+    def test_preparation_cannot_replace_active_download(self):
+        self.run_transfer()
+        self.downloader.transfers['image-sample-image'] = threading.Event(), threading.Event()
+        with self.assertRaisesRegex(ValueError, 'active operation'):
+            self.downloader.prepare_installed('sample-image', lambda *_: None)
+
+    def test_unsupported_images_do_not_enter_runtime_preparation(self):
+        self.document['images'][0]['architecture'] = 'arm64'
+        self.document['images'][0]['compatibility'] = {'boot_supported': False}
+        self.save_catalog()
+        with self.assertRaisesRegex(ValueError, 'no supported runtime'):
+            self.downloader.prepare_installed('sample-image', lambda *_: None)
+
+    def test_preparation_worker_start_failure_releases_operation(self):
+        self.run_transfer()
+        with patch('gui.image_downloads.threading.Thread.start', side_effect=RuntimeError('Worker failed')):
+            with self.assertRaisesRegex(RuntimeError, 'Worker failed'):
+                self.downloader.prepare_installed('sample-image', lambda *_: None)
+        self.assertFalse(self.downloader.transfers)
+
+    def test_cancellation_during_preparation_does_not_publish_image(self):
+        def cancel(source, system, destination, checkpoint):
+            self.downloader.control('image-sample-image', cancel=True)
+            checkpoint()
+        self.prepare.side_effect = cancel
+        record = self.run_transfer()
+        self.assertEqual(record.status, 'Cancelled')
+        self.assertEqual(self.store.images(), [])
+        self.assertFalse((self.root / 'images/sample-image').exists())
 
     def test_arm64_is_downloadable_but_not_offered_as_bootable(self):
         self.document['images'][0]['architecture'] = 'arm64'
@@ -96,6 +168,7 @@ class ImageDownloadTests(unittest.TestCase):
         self.assertEqual(record.status, 'Complete', record.error)
         self.assertFalse(self.store.images()[0].boot_supported)
         self.assertEqual(self.store.images()[0].runtime_ramdisk, '')
+        self.prepare.assert_not_called()
 
     def test_part_hash_mismatch_does_not_register_an_image(self):
         self.document['images'][0]['parts'][0]['sha256'] = '0' * 64

@@ -1245,6 +1245,15 @@ class HarmonyEmulatorApp:
             if not image.boot_supported:
                 reason = "ARM64 boot is not supported" if image.architecture == "arm64" else "Runtime ramdisk unavailable"
                 imgui.text_colored(palette(self.dark)["muted"], f"Download only | {reason}")
+            if not image.runtime_ramdisk or not Path(image.runtime_ramdisk).is_file() or not image.boot_supported:
+                supported = any(item.identifier == image.id and item.boot_supported and item.architecture == 'x86_64'
+                                and item.api == 18 for item in self.image_catalog)
+                if supported and imgui.button(f'{fa.ICON_FA_COG}  Prepare image'):
+                    try:
+                        self.backend.image_downloader.prepare_installed(
+                            image.id, lambda success, message: self.events.put(('image-prepared', (success, message))))
+                    except (OSError, RuntimeError, ValueError) as error:
+                        self._toast(str(error), 'error')
 
             imgui.end_child()
             imgui.pop_id()
@@ -2371,6 +2380,11 @@ class HarmonyEmulatorApp:
             elif event == "download":
 
                 self._reload_data()
+
+            elif event == 'image-prepared':
+                success, message = payload
+                self._reload_data()
+                self._toast(message, 'success' if success else 'error')
 
             elif event == "diagnostics":
 
