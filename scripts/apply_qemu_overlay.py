@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import filecmp
 import os
 import shutil
 import subprocess
@@ -63,7 +64,7 @@ def load_manifest() -> dict[str, object]:
     return manifest
 
 
-def validate_worktree(expected_commit: str) -> None:
+def validate_worktree(expected_commit: str, entries: list[dict] | None = None) -> bool:
     if not WORKTREE_PATH.is_dir():
         raise OverlayApplyError(
             f"generated QEMU worktree does not exist: {WORKTREE_PATH}"
@@ -90,7 +91,21 @@ def validate_worktree(expected_commit: str) -> None:
         )
 
     if status:
+        if entries is not None:
+            expected = {entry['destination'] for entry in entries}
+            changed = set(run_worktree_git('diff', '--name-only', '--no-renames', '-z', 'HEAD').split('\0')) - {''}
+            untracked = set(run_worktree_git('ls-files', '--others', '--exclude-standard', '-z').split('\0')) - {''}
+            if changed | untracked <= expected and all(
+                (source := resolve_inside(OVERLAY_PATH, entry['source'], 'source')).is_file()
+                and (destination := resolve_inside(WORKTREE_PATH, entry['destination'], 'destination')).is_file()
+                and not destination.is_symlink()
+                and filecmp.cmp(source, destination, shallow=False)
+                and (os.name == 'nt' or source.stat().st_mode & 0o111 == destination.stat().st_mode & 0o111)
+                for entry in entries
+            ):
+                return True
         raise OverlayApplyError("generated QEMU worktree contains local modifications")
+    return False
 
 
 def resolve_inside(root: Path, value: object, field: str) -> Path:
@@ -234,7 +249,9 @@ def main() -> int:
         if not isinstance(expected_commit, str):
             raise OverlayApplyError("missing QEMU commit")
 
-        validate_worktree(expected_commit)
+        if validate_worktree(expected_commit, manifest.get('files')):
+            print('[OK] QEMU overlay is already applied and unchanged')
+            return 0
         copies = prepare_copies(manifest.get("files"))
         copy_files(copies)
     except (OSError, OverlayApplyError) as error:

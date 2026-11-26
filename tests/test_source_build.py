@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 import os
 from pathlib import Path
 import sys
@@ -23,6 +24,35 @@ def load_builder(name: str, relative: str):
 
 
 class BuildTests(unittest.TestCase):
+    def test_qemu_and_hdc_checkouts_keep_lf_under_user_autocrlf(self):
+        qemu = load_builder('kurumi_lf_qemu', 'scripts/prepare_qemu_worktree.py')
+        hdc = load_builder('kurumi_lf_hdc', 'hdc/build.py')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'gitconfig'
+            config.write_text('[core]\n\tautocrlf = true\n')
+            repository = root / 'repository'
+            repository.mkdir()
+            environment = dict(os.environ, GIT_CONFIG_GLOBAL=str(config))
+            def git(*arguments):
+                return subprocess.run(['git', '-c', 'core.autocrlf=false', '-C', str(repository), *arguments],
+                                      env=environment, check=True, capture_output=True, text=True)
+            git('init', '-q')
+            payload = b'first line\nsecond line\n'
+            (repository / 'source.c').write_bytes(payload)
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+            git('tag', hdc.HDC_TAG)
+            revision = git('rev-parse', 'HEAD').stdout.strip()
+            worktree = root / 'worktree'
+            with patch.dict(os.environ, environment), patch.object(qemu, 'QEMU_PATH', repository):
+                qemu.run_git('worktree', 'add', '--detach', str(worktree), revision)
+            self.assertEqual((worktree / 'source.c').read_bytes(), payload)
+            with patch.dict(os.environ, environment), patch.object(hdc, 'SOURCE_ROOT', root / 'hdc'):
+                hdc.clone_repository('client', (str(repository), str(repository)), False)
+            self.assertEqual((root / 'hdc/client/source.c').read_bytes(), payload)
+            self.assertEqual(config.read_text(), '[core]\n\tautocrlf = true\n')
+
     def test_qemu_builds_both_executables_with_the_requested_jobs(self):
         builder = load_builder("kurumi_qemu_builder", "scripts/build_qemu.py")
         with tempfile.TemporaryDirectory() as directory:

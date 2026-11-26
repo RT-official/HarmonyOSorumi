@@ -116,7 +116,7 @@ def clone_repository(relative: str, urls: tuple[str, str], force: bool) -> None:
 
             run(["git", "fetch", "--tags", "origin"], cwd=destination)
 
-        run(["git", "checkout", "--detach", HDC_TAG], cwd=destination)
+        run(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "checkout", "--detach", HDC_TAG], cwd=destination)
 
         return
 
@@ -132,6 +132,7 @@ def clone_repository(relative: str, urls: tuple[str, str], force: bool) -> None:
                 [
 
                     "git",
+                    "-c", "core.autocrlf=false", "-c", "core.eol=lf",
                     "clone",
                     "--depth",
                     "1",

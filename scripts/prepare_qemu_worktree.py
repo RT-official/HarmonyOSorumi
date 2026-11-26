@@ -23,7 +23,7 @@ def fail(message: str) -> int:
 
 def run_git(*arguments: str) -> str:
     result = subprocess.run(
-        ["git", "-C", str(QEMU_PATH), *arguments],
+        ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", str(QEMU_PATH), *arguments],
         check=True,
         capture_output=True,
         text=True,
