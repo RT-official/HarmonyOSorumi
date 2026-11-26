@@ -14,7 +14,7 @@ import zipfile
 from gui.image_catalog import ReleaseSource, SafeRedirect, load_catalog
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class Response(io.BytesIO):

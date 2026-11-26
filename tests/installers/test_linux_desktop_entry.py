@@ -7,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = (ROOT / 'install.sh').read_text()
 DESKTOP_WRITER = SCRIPT.split('python3 - "$bin/kurumi" "$publication/kurumi.desktop" <<\'PY\'\n', 1)[1].split('\nPY\n', 1)[0]
 

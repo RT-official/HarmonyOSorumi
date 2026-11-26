@@ -12,6 +12,7 @@ out/
 # HarmonyOS local files
 Kurumi_Device_Controls.ini
 runtime/
+!tests/runtime/
 logs/
 analysis/
 artifacts/
