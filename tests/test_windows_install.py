@@ -69,6 +69,7 @@ class WindowsLauncherTests(unittest.TestCase):
             str(self.release / ".venv/Scripts/pythonw.exe"), str(self.release / "harmony_gui.py"),
         ])
         self.assertEqual(kwargs["cwd"], self.release)
+        self.assertEqual(kwargs['env']['MSYS2_ROOT'], str(self.mingw.parent.parent))
         self.assertTrue(kwargs["env"]["PATH"].startswith(
             str(self.release / ".venv/Scripts") + os.pathsep + str(self.mingw)
         ))
@@ -79,6 +80,45 @@ class WindowsLauncherTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "Log:"):
                 launcher.launch(self.prefix)
+
+    def test_custom_msys_root_reaches_the_qemu_environment(self):
+        from harmony.runtime import windows_qemu_environment
+
+        msys = self.mingw.parent.parent
+        (msys / 'usr/bin').mkdir(parents=True)
+        with patch.dict(os.environ, {'MSYS2_ROOT': str(self.prefix / 'stale-msys')}), patch.object(
+            launcher, 'installation_lock', return_value=nullcontext()
+        ), patch.object(launcher.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)) as run:
+            launcher.launch(self.prefix)
+        environment = run.call_args.kwargs['env']
+        self.assertEqual(environment['MSYS2_ROOT'], str(msys))
+        updated = windows_qemu_environment(environment)
+        self.assertTrue(updated['PATH'].startswith(str(self.mingw) + os.pathsep + str(msys / 'usr/bin')))
+
+    def test_pending_transaction_is_recovered_before_launch(self):
+        journal = self.prefix / '.install-transaction.json'
+        journal.write_text('pending')
+        def recover_or_launch(command, **kwargs):
+            if '--recover' in command:
+                journal.unlink()
+            else:
+                self.assertFalse(journal.exists())
+            return subprocess.CompletedProcess(command, 0)
+        with patch.object(launcher, 'installation_lock', return_value=nullcontext()) as lock, patch.object(
+            launcher.subprocess, 'run', side_effect=recover_or_launch
+        ) as run:
+            self.assertEqual(launcher.launch(self.prefix), 0)
+        self.assertEqual(lock.call_args_list[0].kwargs, {'exclusive': True})
+        self.assertEqual(run.call_count, 2)
+
+    def test_failed_recovery_does_not_launch_gui(self):
+        (self.prefix / '.install-transaction.json').write_text('pending')
+        with patch.object(launcher, 'installation_lock', return_value=nullcontext()), patch.object(
+            launcher.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'recover')
+        ) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                launcher.launch(self.prefix)
+        self.assertEqual(run.call_count, 1)
 
     def test_native_lock_closes_its_handle(self):
         kernel = Mock()

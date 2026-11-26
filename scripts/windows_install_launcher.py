@@ -31,7 +31,7 @@ def load_installation(prefix: Path) -> tuple[Path, Path]:
 
 
 @contextmanager
-def installation_lock(prefix: Path):
+def installation_lock(prefix: Path, *, exclusive: bool = False):
     if os.name != "nt":
         raise RuntimeError("This launcher requires Windows")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -43,7 +43,7 @@ def installation_lock(prefix: Path):
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel.CloseHandle.restype = wintypes.BOOL
     # Shared readers keep the installer's exclusive FileStream lock out.
-    handle = kernel.CreateFileW(str(prefix / ".install.lock"), 0x80000000, 1, None, 3, 0, None)
+    handle = kernel.CreateFileW(str(prefix / ".install.lock"), 0x80000000, 0 if exclusive else 1, None, 3, 0, None)
     if handle == ctypes.c_void_p(-1).value:
         raise RuntimeError("Kurumi installation is in progress or its lock is unavailable")
     try:
@@ -54,9 +54,17 @@ def installation_lock(prefix: Path):
 
 def launch(prefix: Path) -> int:
     prefix = prefix.resolve()
+    journal = prefix / '.install-transaction.json'
+    if journal.exists():
+        with installation_lock(prefix, exclusive=True):
+            subprocess.run([sys.executable, str(prefix / 'installation_support.py'), '--recover', '--prefix', str(prefix)],
+                           check=True, timeout=60)
     with installation_lock(prefix):
+        if journal.exists():
+            raise RuntimeError('Installation recovery is required before opening the GUI')
         release, mingw = load_installation(prefix)
         environment = os.environ.copy()
+        environment['MSYS2_ROOT'] = str(mingw.parent.parent)
         environment["PATH"] = os.pathsep.join((
             str(release / ".venv/Scripts"), str(mingw), environment.get("PATH", ""),
         ))
@@ -77,7 +85,7 @@ def launch(prefix: Path) -> int:
 def main() -> int:
     try:
         return launch(Path(__file__).resolve().parent)
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         message = str(error)
         if sys.stderr is not None:
             print(message, file=sys.stderr)

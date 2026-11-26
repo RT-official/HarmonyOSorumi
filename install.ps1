@@ -132,6 +132,9 @@ function Invoke-KurumiInstall {
             }
         }
         if (-not $msys -or -not $python) { throw "MSYS2 or CPython was not found. Restart PowerShell or specify -MsysRoot" }
+        if (Test-Path -LiteralPath (Join-Path $Prefix ".install-transaction.json")) {
+            Invoke-Native $python @((Join-Path $Prefix "installation_support.py"), "--recover", "--prefix", $Prefix)
+        }
         $bash = Join-Path $msys "usr\bin\bash.exe"
         $git = Join-Path $msys "usr\bin\git.exe"
         $env:MSYSTEM = "MINGW64"
@@ -153,7 +156,7 @@ function Invoke-KurumiInstall {
             "mingw-w64-x86_64-libslirp", "mingw-w64-x86_64-meson", "mingw-w64-x86_64-ninja",
             "mingw-w64-x86_64-pixman", "mingw-w64-x86_64-pkgconf", "mingw-w64-x86_64-python",
             "mingw-w64-x86_64-SDL2", "mingw-w64-x86_64-libusb", "mingw-w64-x86_64-libuv",
-            "mingw-w64-x86_64-openssl", "mingw-w64-x86_64-lz4"
+            "mingw-w64-x86_64-openssl", "mingw-w64-x86_64-lz4", "mingw-w64-x86_64-ffmpeg"
         )
         $packageList = $packages -join " "
         & $bash -lc ("pacman -Q " + $packageList + " >/dev/null 2>&1")
@@ -165,7 +168,7 @@ function Invoke-KurumiInstall {
         $env:KURUMI_BUILD_DEPENDENCIES_READY = "1"
 
         function Get-Git([string[]]$Arguments) {
-            $result = & $git @Arguments
+            $result = & $git -c core.autocrlf=false -c core.eol=lf @Arguments
             if ($LASTEXITCODE -ne 0) { throw "Git failed with exit code $LASTEXITCODE" }
             return ($result -join $nl).Trim()
         }
@@ -173,7 +176,7 @@ function Invoke-KurumiInstall {
         $source = Join-Path $Prefix "source\repository.git"
         if (-not (Test-Path -LiteralPath $source)) {
             New-Item -ItemType Directory -Path (Split-Path $source) -Force | Out-Null
-            Invoke-Native $git @("clone", "--bare", "--filter=blob:none", $repository, $source)
+            Invoke-Native $git @("-c", "core.autocrlf=false", "-c", "core.eol=lf", "clone", "--bare", "--filter=blob:none", $repository, $source)
         } else {
             if ((Get-Git @("-C", $source, "rev-parse", "--is-bare-repository")) -ne "true" -or
                 (Get-Git @("-C", $source, "remote", "get-url", "origin")) -ne $repository) {
@@ -192,11 +195,12 @@ function Invoke-KurumiInstall {
                 throw "Version checkout has local changes or an unexpected commit"
             }
         } else {
-            Invoke-Native $git @("-C", $source, "worktree", "add", "--detach", $release, $revision)
+            Invoke-Native $git @("-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", $source, "worktree", "add", "--detach", $release, $revision)
         }
-        Invoke-Native $git @("-C", $release, "submodule", "update", "--init", "--recursive")
+        Invoke-Native $git @("-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", $release, "submodule", "update", "--init", "--recursive")
         foreach ($required in @("harmony_gui.py", "requirements-gui.txt", "scripts\setup_qemu_worktree.py",
-            "scripts\build_qemu.py", "scripts\windows_install_launcher.py", "hdc\build.py", "assets\browser\KurumiBrowser.hap")) {
+            "scripts\build_qemu.py", "scripts\windows_install_launcher.py", "scripts\validate_installation.py",
+            "scripts\publish_installation.py", "hdc\build.py", "assets\browser\KurumiBrowser.hap")) {
             if (-not (Test-Path -LiteralPath (Join-Path $release $required) -PathType Leaf)) {
                 throw "Required release file is missing: $required"
             }
@@ -205,16 +209,21 @@ function Invoke-KurumiInstall {
         $complete = Join-Path $release ".kurumi-build-complete"
         $venv = Join-Path $release ".venv"
         $guiPython = Join-Path $venv "Scripts\python.exe"
-        if (Test-Path -LiteralPath $complete) {
-            if ((Get-Content -LiteralPath $complete -Raw).Trim() -ne $revision) { throw "Invalid build completion marker" }
+        $reuse = $false
+        if (Test-Path -LiteralPath $guiPython) {
+            & $python (Join-Path $release "scripts\validate_installation.py") --root $release --mingw-bin (Join-Path $msys "mingw64\bin") | Out-Host
+            $reuse = $LASTEXITCODE -eq 0
+        }
+        if ($reuse) {
             Write-Host "Reusing validated version $revision without rebuilding"
         } else {
             $activeMetadata = Join-Path $Prefix "current.json"
             if (Test-Path -LiteralPath $activeMetadata) {
                 $active = Get-Content -LiteralPath $activeMetadata -Raw | ConvertFrom-Json
-                if ($active.release -eq $release) { throw "Refusing to rebuild an active version without a completion marker; install another revision" }
+                if ($active.release -eq $release) { throw "Refusing to rebuild an active version; install another revision to repair it safely" }
             }
-        Invoke-Msys @'
+            if (Test-Path -LiteralPath $complete) { Remove-Item -LiteralPath $complete }
+            Invoke-Msys @'
 cd "$(cygpath -u "$KURUMI_INSTALL_RELEASE")"
 python scripts/setup_qemu_worktree.py
 python scripts/build_qemu.py
@@ -223,9 +232,11 @@ workspace/qemu-7.1/build/qemu-system-x86_64.exe --version
 workspace/qemu-7.1/build/qemu-img.exe --version
 hdc/bin/windows/hdc.exe -v
 '@
-        Invoke-Native $python @("-m", "venv", $venv)
-        Invoke-Native $guiPython @("-m", "pip", "install", "-r", (Join-Path $release "requirements-gui.txt"))
-        Invoke-Native $guiPython @("-c", "import imgui_bundle, PIL, psutil, mitmproxy")
+            Invoke-Native $python @("-m", "venv", $venv)
+            Invoke-Native $guiPython @("-m", "pip", "install", "-r", (Join-Path $release "requirements-gui.txt"))
+            Invoke-Native $guiPython @("-c", "import imgui_bundle, PIL, psutil, mitmproxy")
+            Invoke-Native $guiPython @((Join-Path $release "scripts\validate_installation.py"), "--root", $release,
+                "--mingw-bin", (Join-Path $msys "mingw64\bin"))
         }
         foreach ($name in @("runtime", "logs")) {
             $data = Join-Path $Prefix ("data\" + $name)
@@ -245,30 +256,34 @@ hdc/bin/windows/hdc.exe -v
             New-Item -ItemType Junction -Path $link -Target $data | Out-Null
         }
         $installedLauncher = Join-Path $Prefix "launcher.py"
-        [IO.File]::WriteAllText($complete, $revision, (New-Object Text.UTF8Encoding($false)))
-        Copy-Item -LiteralPath (Join-Path $release "scripts\windows_install_launcher.py") -Destination $installedLauncher
-        $bin = Join-Path $Prefix "bin"
-        New-Item -ItemType Directory -Path $bin -Force | Out-Null
-        $command = Join-Path $bin "kurumi.cmd"
-        $batch = '@echo off{0}setlocal DisableDelayedExpansion{0}"%~dp0..\versions\{1}\.venv\Scripts\python.exe" "%~dp0..\launcher.py"{0}exit /b %errorlevel%{0}' -f $nl, $revision
-        [IO.File]::WriteAllText($command, $batch, (New-Object Text.UTF8Encoding($false)))
-        $shell = New-Object -ComObject WScript.Shell
-        $shortcut = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Programs")) "HarmonyOS Emulator Kurumi.lnk"))
-        $shortcut.TargetPath = Join-Path $venv "Scripts\pythonw.exe"
-        $shortcut.Arguments = '"' + $installedLauncher + '"'
-        $shortcut.WorkingDirectory = $Prefix
-        $shortcut.Description = "HarmonyOS Emulator Manager - Kurumi"
-        $shortcut.Save()
-        $metadata = @{
-            version = 1; revision = $revision; release = $release
-            mingw_bin = (Join-Path $msys "mingw64\bin")
-        } | ConvertTo-Json
-        $current = Join-Path $Prefix "current.json"
-        $temporary = Join-Path $Prefix ("current-" + [guid]::NewGuid().ToString("N") + ".json")
-        [IO.File]::WriteAllText($temporary, $metadata, (New-Object Text.UTF8Encoding($false)))
-        if (Test-Path -LiteralPath $current) {
-            [IO.File]::Replace($temporary, $current, (Join-Path $Prefix "previous.json"))
-        } else { [IO.File]::Move($temporary, $current) }
+        Invoke-Native $python @((Join-Path $release "scripts\publish_installation.py"), "--mark", $complete, "--revision", $revision)
+        $publication = Join-Path $Prefix ("publish-" + [guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Path $publication | Out-Null
+        try {
+            Copy-Item -LiteralPath (Join-Path $release "scripts\windows_install_launcher.py") -Destination (Join-Path $publication "launcher.py")
+            $command = Join-Path $Prefix "bin\kurumi.cmd"
+            $batch = '@echo off{0}setlocal DisableDelayedExpansion{0}"%~dp0..\versions\{1}\.venv\Scripts\python.exe" "%~dp0..\launcher.py"{0}exit /b %errorlevel%{0}' -f $nl, $revision
+            [IO.File]::WriteAllText((Join-Path $publication "kurumi.cmd"), $batch, (New-Object Text.UTF8Encoding($false)))
+            $shell = New-Object -ComObject WScript.Shell
+            $shortcutPath = Join-Path ([Environment]::GetFolderPath("Programs")) "HarmonyOS Emulator Kurumi.lnk"
+            $shortcut = $shell.CreateShortcut((Join-Path $publication "Kurumi.lnk"))
+            $shortcut.TargetPath = Join-Path $venv "Scripts\pythonw.exe"
+            $shortcut.Arguments = '"' + $installedLauncher + '"'
+            $shortcut.WorkingDirectory = $Prefix
+            $shortcut.Description = "HarmonyOS Emulator Manager - Kurumi"
+            $shortcut.Save()
+            $metadata = @{
+                version = 1; revision = $revision; release = $release
+                mingw_bin = (Join-Path $msys "mingw64\bin")
+            } | ConvertTo-Json
+            $temporary = Join-Path $publication "current.json"
+            [IO.File]::WriteAllText($temporary, $metadata, (New-Object Text.UTF8Encoding($false)))
+            Invoke-Native $guiPython @((Join-Path $release "scripts\publish_installation.py"),
+                "--prefix", $Prefix, "--staging", $publication, "--shortcut", $shortcutPath)
+        } finally {
+            try { Remove-Item -LiteralPath $publication -Recurse -Force }
+            catch { Write-Warning "Could not remove installation staging directory ${publication}: $($_.Exception.Message)" }
+        }
         Write-Host "[OK] Installed commit $revision"
         Write-Host "Open HarmonyOS Emulator Kurumi from the Start menu, or run $command"
         Write-Host "PATH, Windows virtualization features and execution policy were not changed."
