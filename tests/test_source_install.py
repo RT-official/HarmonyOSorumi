@@ -105,12 +105,12 @@ class InstallerTests(unittest.TestCase):
             repository.mkdir()
             required = (
                 "harmony_gui.py", "requirements-gui.txt", "scripts/setup_qemu_worktree.py",
-                "scripts/build_qemu.py", "hdc/build.py", "assets/browser/KurumiBrowser.hap",
+                "scripts/build_qemu.py", "scripts/validate_installation.py", "scripts/publish_installation.py", "hdc/build.py", "assets/browser/KurumiBrowser.hap",
             )
             for relative in required:
                 path = repository / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("fixture\n")
+                path.write_text((ROOT / relative).read_text() if relative == 'scripts/publish_installation.py' else "fixture\n")
             git = shutil.which("git")
             subprocess.run([git, "init", "-q", str(repository)], check=True)
             subprocess.run([git, "-C", str(repository), "add", "."], check=True)
@@ -152,8 +152,9 @@ class InstallerTests(unittest.TestCase):
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_text("#!/bin/sh\\necho fixture-version\\n")
                         path.chmod(0o755)
-                elif args and args[0] == "-c":
-                    pass
+                elif args and (args[0] == "-c" or args[0].endswith("scripts/validate_installation.py")):
+                    if args[0].endswith("scripts/validate_installation.py") and os.environ.get("KURUMI_TEST_UNHEALTHY"):
+                        sys.exit(1)
                 else:
                     os.execv(REAL_PYTHON, [REAL_PYTHON, *args])
                 """).replace("REAL_PYTHON", repr(sys.executable))
@@ -163,7 +164,10 @@ class InstallerTests(unittest.TestCase):
                 path.write_text(content)
                 path.chmod(0o755)
             prefix = base / "install"
+            global_config = base / 'gitconfig'
+            global_config.write_text('[core]\n\tautocrlf = true\n')
             environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
+                               GIT_CONFIG_GLOBAL=str(global_config),
                                PYTHONPATH=str(tools),
                                XDG_DATA_HOME=str(base / "share"),
                                XDG_BIN_HOME=str(base / "bin"))
@@ -181,15 +185,36 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue((base / "bin/kurumi").is_symlink())
             self.assertTrue((base / "share/applications/kurumi.desktop").is_file())
             self.assertEqual(len(list((prefix / "versions").iterdir())), 1)
-            complete = prefix / "current/.kurumi-build-complete"
-            complete.unlink()
-            interpreter = prefix / "current/.venv/bin/python"
-            original_interpreter = interpreter.read_bytes()
-            result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=30)
+            self.assertNotIn(b'\r\n', (prefix / 'current/scripts/publish_installation.py').read_bytes())
+            self.assertEqual(global_config.read_text(), '[core]\n\tautocrlf = true\n')
+            result = subprocess.run(command, env=dict(environment, KURUMI_TEST_UNHEALTHY="1"), text=True, capture_output=True, timeout=30)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Refusing to rebuild an active version", result.stdout + result.stderr)
-            self.assertEqual(interpreter.read_bytes(), original_interpreter)
-            complete.write_text((prefix / "current").resolve().name)
+            self.assertEqual(marker.read_text(), "preserved")
+
+            # Installing a new revision must not depend on the old interpreter.
+            (repository / 'harmony_gui.py').write_text('new revision\n')
+            subprocess.run([git, '-C', str(repository), 'add', '.'], check=True)
+            subprocess.run([git, '-C', str(repository), '-c', 'user.name=Test', '-c',
+                            'user.email=test@example.invalid', 'commit', '-qm', 'update'], check=True)
+            (prefix / 'current/.venv/bin/python').unlink()
+            result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(len(list((prefix / 'versions').iterdir())), 2)
+            self.assertEqual(marker.read_text(), 'preserved')
+            complete = prefix / "current/.kurumi-build-complete"
+            interpreter = prefix / "current/.venv/bin/python"
+            original_interpreter = interpreter.read_bytes()
+            for content in (None, '', 'partial'):
+                if content is None:
+                    complete.unlink()
+                else:
+                    complete.write_text(content)
+                result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('without rebuilding', result.stdout)
+                self.assertEqual(interpreter.read_bytes(), original_interpreter)
+                self.assertEqual(complete.read_text().strip(), (prefix / 'current').resolve().name)
             (prefix / "current/harmony_gui.py").write_text("user changes\n")
             result = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=30)
             self.assertNotEqual(result.returncode, 0)

@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 
 fail() { printf '[X] %s\n' "$*" >&2; exit 1; }
+git() { command git -c core.autocrlf=false -c core.eol=lf "$@"; }
 package_installed() {
     local statuses status
     statuses=$(dpkg-query -W -f='${Architecture} ${Status}\n' "$1" 2>/dev/null) || return 1
@@ -98,21 +99,30 @@ main() {
         sudo apt-get update
         sudo apt-get install -y -- "${missing[@]}"
     fi
+    if [[ -e "$prefix/.install-transaction.json" ]]; then
+        python3 "$prefix/installation_support.py" --recover --prefix "$prefix"
+    fi
     if [[ -e "$prefix/current" ]]; then
-        "$prefix/current/.venv/bin/python" - "$prefix" <<'PY'
+        python3 - "$prefix" <<'PY'
 import pathlib
 import sys
-import psutil
 
-root = pathlib.Path(sys.argv[1]).resolve()
-for process in psutil.process_iter(["name", "exe"]):
-    try:
-        if "qemu-system" in (process.info["name"] or ""):
-            executable = pathlib.Path(process.exe()).resolve()
-            if root in executable.parents:
-                raise SystemExit("Stop managed emulator instances before installing another version")
-    except (psutil.NoSuchProcess, psutil.AccessDenied):
-        continue
+def require_idle_installation(root, proc=pathlib.Path('/proc')):
+    root = root.resolve()
+    for process in proc.iterdir():
+        if not process.name.isdigit():
+            continue
+        try:
+            executable = (process / 'exe').readlink()
+            if not executable.is_absolute():
+                executable = process / executable
+            executable = executable.resolve()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        if executable.name.startswith('qemu-system') and root in executable.parents:
+            raise SystemExit('Stop managed emulator instances before installing another version')
+
+require_idle_installation(pathlib.Path(sys.argv[1]))
 PY
     fi
     mkdir -p "$prefix/source"
@@ -137,15 +147,15 @@ PY
     fi
     git -C "$release" submodule update --init --recursive
     local file
-    for file in harmony_gui.py requirements-gui.txt scripts/setup_qemu_worktree.py scripts/build_qemu.py hdc/build.py assets/browser/KurumiBrowser.hap; do
+    for file in harmony_gui.py requirements-gui.txt scripts/setup_qemu_worktree.py scripts/build_qemu.py scripts/validate_installation.py scripts/publish_installation.py hdc/build.py assets/browser/KurumiBrowser.hap; do
         [[ -f "$release/$file" ]] || fail "Required release file is missing: $file"
     done
     local complete="$release/.kurumi-build-complete"
-    if [[ -f "$complete" ]]; then
-        [[ $(<"$complete") == "$revision" ]] || fail "Invalid build completion marker"
+    if [[ -f "$release/.venv/bin/python" ]] && python3 "$release/scripts/validate_installation.py" --root "$release"; then
         printf 'Reusing validated version %s without rebuilding\n' "$revision"
     else
-        [[ ! -e "$prefix/current" || $(readlink -f "$prefix/current") != "$release" ]] || fail "Refusing to rebuild an active version without a completion marker; install another revision"
+        [[ ! -e "$prefix/current" || $(readlink -f "$prefix/current") != "$release" ]] || fail "Refusing to rebuild an active version; install another revision to repair it safely"
+        rm -f -- "$complete"
     (
         cd "$release"
         python3 -m venv .venv
@@ -157,6 +167,7 @@ PY
         workspace/qemu-7.1/build/qemu-img --version
         hdc/bin/linux/hdc -v
         .venv/bin/python -c 'import imgui_bundle, PIL, psutil, mitmproxy'
+        .venv/bin/python scripts/validate_installation.py --root "$release"
     )
     fi
     mkdir -p "$prefix/data/runtime" "$prefix/data/logs"
@@ -170,20 +181,26 @@ PY
         fi
         ln -s "$prefix/data/$file" "$release/$file"
     done
-    printf '%s\n' "$revision" > "$complete"
+    python3 "$release/scripts/publish_installation.py" --mark "$complete" --revision "$revision"
     local bin="${XDG_BIN_HOME:-$HOME/.local/bin}"
     mkdir -p "$bin"
     [[ ( ! -e "$bin/kurumi" && ! -L "$bin/kurumi" ) || ( -f "$prefix/launcher" && "$bin/kurumi" -ef "$prefix/launcher" ) ]] || fail "Existing kurumi command will not be overwritten"
+    local publication
+    publication=$(mktemp -d "$prefix/.publish-XXXXXXXX")
+    trap "rm -rf -- $(printf '%q' "$publication")" EXIT
     # Quote paths as Bash literals so spaces and shell metacharacters remain data.
     {
         printf '#!/usr/bin/env bash\nset -euo pipefail\n'
         printf 'prefix=%q\n' "$prefix"
-        printf 'exec 9>"$prefix/.install.lock"\nflock -sn 9 || { echo "Installation in progress" >&2; exit 1; }\n'
+        printf 'exec 9>"$prefix/.install.lock"\n'
+        printf 'if [[ -e "$prefix/.install-transaction.json" ]]; then\nflock -n 9 || { echo "Installation in progress" >&2; exit 1; }\npython3 "$prefix/installation_support.py" --recover --prefix "$prefix"\nfi\n'
+        printf 'flock -sn 9 || { echo "Installation in progress" >&2; exit 1; }\n'
+        printf '[[ ! -e "$prefix/.install-transaction.json" ]] || { echo "Installation recovery is required" >&2; exit 1; }\n'
         printf 'cd "$prefix/current"\nexec .venv/bin/python harmony_gui.py "$@"\n'
-    } > "$prefix/launcher"
-    chmod 755 "$prefix/launcher"
-    ln -sfn "$prefix/launcher" "$bin/kurumi"
-    "$release/.venv/bin/python" - "$bin/kurumi" <<'PY'
+    } > "$publication/launcher"
+    chmod 755 "$publication/launcher"
+    ln -s "$prefix/launcher" "$publication/kurumi"
+    python3 - "$bin/kurumi" "$publication/kurumi.desktop" <<'PY'
 import os
 from pathlib import Path
 import sys
@@ -191,17 +208,21 @@ import sys
 command = sys.argv[1]
 if "\n" in command or "\r" in command:
     raise SystemExit("Launcher path must not contain line breaks")
-escaped = command.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`").replace("%", "%%")
-destination = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local/share"))) / "applications/kurumi.desktop"
-destination.parent.mkdir(parents=True, exist_ok=True)
+# Exec argument quoting is decoded after Desktop Entry string escaping.
+argument = ''.join('\\' + character if character in '\\"`$' else character for character in command)
+escaped = ('"' + argument + '"').replace('\\', '\\\\').replace('%', '%%')
+destination = Path(sys.argv[2])
 destination.write_text(
     '[Desktop Entry]\nType=Application\nName=HarmonyOS Emulator Manager - Kurumi\n'
-    f'Exec="{escaped}"\nIcon=computer\nTerminal=false\nCategories=Development;\n',
+    f'Exec=/bin/bash -- {escaped}\nIcon=computer\nTerminal=false\nCategories=Development;\n',
     encoding="utf-8",
 )
 PY
-    ln -s "$release" "$prefix/.current-$$"
-    mv -Tf "$prefix/.current-$$" "$prefix/current"
+    ln -s "$release" "$publication/current"
+    python3 "$release/scripts/publish_installation.py" --platform linux --prefix "$prefix" --staging "$publication" \
+        --bin "$bin" --desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/kurumi.desktop"
+    rm -rf -- "$publication" || printf '[!] Could not remove staging directory: %s\n' "$publication" >&2
+    trap - EXIT
     printf '[OK] Installed commit %s\nRun: %s/kurumi\n' "$revision" "$bin"
     [[ -r /dev/kvm && -w /dev/kvm ]] || printf '[!] KVM is unavailable to this user; emulation may be slow. No permissions were changed.\n'
 }

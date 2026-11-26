@@ -185,7 +185,6 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(list(installed.glob('.kurumi-publish-*')), [])
 
 
-
 class HealthTests(unittest.TestCase):
     def setUp(self):
         self.module = load('validate_installation')
@@ -268,6 +267,28 @@ class HealthTests(unittest.TestCase):
                 sys.path[:] = before
 
 
+@unittest.skipIf(os.name == 'nt', 'Linux procfs')
+class ProcessGuardTests(unittest.TestCase):
+    def test_process_scan_uses_no_old_venv_and_blocks_only_managed_qemu(self):
+        script = (ROOT / 'install.sh').read_text().split("<<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+        tree = ast.parse(script)
+        definitions = ast.Module(body=[node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom, ast.FunctionDef))], type_ignores=[])
+        namespace = {}
+        exec(compile(definitions, 'install-process-guard', 'exec'), namespace)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prefix, proc = root / 'installation', root / 'proc'
+            proc.mkdir()
+            for pid, executable in ((1, root / 'other/qemu-system-x86_64'), (2, prefix / 'python'),
+                                    (3, prefix / 'versions/old/qemu-system-x86_64 (deleted)')):
+                entry = proc / str(pid)
+                entry.mkdir()
+                (entry / 'exe').symlink_to(executable)
+            with self.assertRaisesRegex(SystemExit, 'Stop managed'):
+                namespace['require_idle_installation'](prefix, proc)
+            (proc / '3/exe').unlink()
+            namespace['require_idle_installation'](prefix, proc)
+
 
 class OverlayRecoveryTests(unittest.TestCase):
     def setUp(self):
@@ -334,7 +355,6 @@ class OverlayRecoveryTests(unittest.TestCase):
         path.symlink_to(self.overlay / 'original.c')
         with self.assertRaises(self.module.OverlayApplyError):
             self.module.validate_worktree(self.revision, self.entries)
-
 
 
 if __name__ == '__main__':
