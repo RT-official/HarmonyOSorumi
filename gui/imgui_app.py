@@ -27,7 +27,7 @@ from gui.image_library import create_instance_disks
 from gui.image_downloads import ACTIVE_DOWNLOAD_STATES
 from gui.input_recording import InputEvent, RecordingSnapshot
 from gui.imgui_theme import apply_theme, palette
-from gui.views import images as image_view
+from gui.views import downloads as download_view, images as image_view
 from gui.views.common import TABLE_FLAGS, format_bytes
 from gui.kernel_events import KernelEventSnapshot
 from gui.memory_inspector import MAX_DUMP_SIZE, GuestProcess, MemoryMapSnapshot, MemoryRegion
@@ -1083,147 +1083,12 @@ class HarmonyEmulatorApp:
 
     def _render_downloads(self,) -> None:
 
-        imgui.begin_child(
-
-            "downloads-toolbar",
-            (0.0, 52.0),
-            imgui.ChildFlags_.borders,
-            imgui.WindowFlags_.no_scrollbar | imgui.WindowFlags_.no_scroll_with_mouse,
-
-        )
-        imgui.set_cursor_pos_y(imgui.get_cursor_pos_y() + 5.0)
-        imgui.align_text_to_frame_padding()
-        imgui.text("Image transfers")
-        imgui.same_line(self._right_x(132.0))
-
-        if self._primary_button(f"{fa.ICON_FA_DOWNLOAD}  New Download"):
-
-            self._open_download_modal()
-
-        imgui.end_child()
-        imgui.spacing()
-
-        if not self.downloads:
-
-            imgui.begin_child(
-
-                "downloads-empty",
-                (0.0, 0.0),
-                imgui.ChildFlags_.borders,
-                imgui.WindowFlags_.no_scrollbar | imgui.WindowFlags_.no_scroll_with_mouse,
-
-            )
-            title = "No downloads"
-            detail = self.catalog_error or "No image transfers"
-            available = imgui.get_content_region_avail()
-            top = imgui.get_cursor_pos_y()
-            imgui.set_cursor_pos_y(top + max(24.0, available.y * 0.34))
-            imgui.set_cursor_pos_x(
-
-                max(
-
-                    imgui.get_cursor_pos_x(),
-                    (imgui.get_window_width() - imgui.calc_text_size(title).x) * 0.5,
-
-                )
-
-            )
-            imgui.text(title)
-            imgui.set_cursor_pos_x(
-
-                max(
-
-                    imgui.get_cursor_pos_x(),
-                    (imgui.get_window_width() - imgui.calc_text_size(detail).x) * 0.5,
-
-                )
-
-            )
-            imgui.text_colored(palette(self.dark)["muted"], detail)
-            imgui.end_child()
-
-            return
-
-        clipper = imgui.ListClipper()
-        clipper.begin(len(self.downloads), 159.0)
-
-        while clipper.step():
-
-            for index in range(clipper.display_start, clipper.display_end):
-
-                record = self.downloads[index]
-                imgui.push_id(record.id)
-                imgui.begin_child("download-card", (0.0, 152.0), imgui.ChildFlags_.borders)
-                imgui.text(record.name)
-                imgui.same_line(self._right_x(100.0))
-                self._status_text(record.status)
-                self._download_text(record.destination, palette(self.dark)["muted"])
-                imgui.progress_bar(
-
-                    record.progress,
-                    (-1.0, 16.0),
-                    f"{record.progress * 100:.0f}%",
-
-                )
-                detail = record.error or (
-
-                    f"{format_bytes(record.downloaded)} / "
-                    f"{format_bytes(record.total) if record.total else 'Unknown'}"
-                    f"  |  {format_bytes(int(record.speed))}/s"
-
-                )
-                self._download_text(
-
-                    detail,
-
-                    (
-
-                        palette(self.dark)["error"]
-                        if record.error
-                        else palette(self.dark)["muted"]
-
-                    ),
-                )
-                if record.catalog_id:
-                    if record.status in ACTIVE_DOWNLOAD_STATES and record.status != "Cancelling":
-                        if self._icon_button(fa.ICON_FA_PAUSE, "Pause", "pause-download"):
-                            self.backend.image_downloader.control(record.id)
-                    elif record.status not in {"Complete", "Cancelling"}:
-                        if self._icon_button(fa.ICON_FA_SYNC, "Resume or retry", "retry-download"):
-                            self._start_image_download(record.catalog_id)
-                    if record.status not in {"Complete", "Cancelled"}:
-                        if record.status != "Cancelling":
-                            imgui.same_line()
-                        if self._icon_button(fa.ICON_FA_TIMES, "Cancel download", "cancel-download",
-                                             disabled=record.status == "Cancelling"):
-                            self._cancel_image_download(record.id)
-                    if record.status in {"Cancelled", "Complete"}:
-                        if record.status == "Cancelled":
-                            imgui.same_line()
-                        if self._icon_button(fa.ICON_FA_TRASH, "Remove from downloads", "remove-download"):
-                            self._remove_image_download(record.id)
-                imgui.end_child()
-                imgui.pop_id()
-
-        clipper.end()
+        download_view.render(self)
 
     @staticmethod
     def _download_text(text: str, color: Any,) -> None:
 
-        width = imgui.get_content_region_avail().x
-        display = text
-        if imgui.calc_text_size(text).x > width:
-            low, high = 0, len(text)
-            while low < high:
-                middle = (low + high + 1) // 2
-                if imgui.calc_text_size(text[:middle] + "...").x <= width:
-                    low = middle
-                else:
-                    high = middle - 1
-            display = text[:low] + "..."
-        imgui.text_colored(color, display)
-        if display != text and imgui.is_item_hovered():
-            imgui.set_tooltip(text)
+        download_view.render_text(text, color)
 
     def _render_activity(self,) -> None:
 
@@ -3142,74 +3007,7 @@ class HarmonyEmulatorApp:
 
     def _render_download_modal(self,) -> None:
 
-        if not self._begin_modal("Download Image", (700.0, 430.0)):
-
-            return
-
-        imgui.text("HarmonyOS NEXT system images")
-        imgui.text_colored(
-
-            palette(self.dark)["muted"],
-            "Choose a version to add to the local image library.",
-
-        )
-        imgui.separator()
-
-        installed = self.present_image_ids
-
-        if imgui.begin_table("download-catalog", 3, TABLE_FLAGS, (0.0, 280.0)):
-
-            imgui.table_setup_column("NAME", imgui.TableColumnFlags_.width_stretch, 1.2)
-            imgui.table_setup_column("VERSION (API)", imgui.TableColumnFlags_.width_stretch, 2.2)
-            imgui.table_setup_column("ACTIONS", imgui.TableColumnFlags_.width_fixed, 130.0)
-            imgui.table_headers_row()
-
-            for item in self.image_catalog:
-
-                imgui.table_next_row(0, 40.0)
-                imgui.table_next_column(); imgui.align_text_to_frame_padding(); imgui.text(item.name)
-                imgui.table_next_column(); imgui.align_text_to_frame_padding(); imgui.text(f"{item.version} ({item.architecture})")
-                imgui.table_next_column()
-
-                if item.identifier in installed:
-
-                    imgui.align_text_to_frame_padding()
-                    self._status_text("Downloaded")
-
-                elif item.available:
-
-                    active = next((record for record in self.downloads if record.catalog_id == item.identifier
-                                   and record.status in ACTIVE_DOWNLOAD_STATES), None)
-                    if active is not None:
-                        self._status_text(active.status)
-                    elif self._primary_button(f"{fa.ICON_FA_DOWNLOAD}  Download##{item.identifier}"):
-
-                        self._start_image_download(item.identifier)
-
-                else:
-
-                    imgui.begin_disabled()
-                    imgui.button(f"Unavailable##{item.identifier}")
-                    imgui.end_disabled()
-
-            imgui.end_table()
-
-        if self.modal_error or self.catalog_error:
-
-            imgui.text_colored(palette(self.dark)["error"], self.modal_error or self.catalog_error)
-
-        imgui.set_cursor_pos_y(
-
-            max(imgui.get_cursor_pos_y(), imgui.get_window_height() - 66.0)
-
-        )
-        imgui.separator()
-
-        if imgui.button("Close", (90.0, 32.0)):
-
-            self._close_modal()
-
-        imgui.end_popup()
+        download_view.render_dialog(self)
 
     def _start_image_download(self, identifier: str,) -> None:
 
