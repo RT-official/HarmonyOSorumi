@@ -27,6 +27,7 @@ from gui.image_library import create_instance_disks, validate_image_files
 from gui.image_downloads import ACTIVE_DOWNLOAD_STATES
 from gui.input_recording import InputEvent, RecordingSnapshot
 from gui.imgui_theme import apply_theme, palette
+from gui.views.common import TABLE_FLAGS, format_bytes
 from gui.kernel_events import KernelEventSnapshot
 from gui.memory_inspector import MAX_DUMP_SIZE, GuestProcess, MemoryMapSnapshot, MemoryRegion
 from gui.mcp_control import ManagerControl
@@ -44,34 +45,6 @@ from gui.store import GuiStore, InstanceRecord, instance_identifier
 from gui.system_properties import SystemProperty, SystemPropertySnapshot
 from harmony.config import load_device_images, write_device_config
 from harmony.device import DeviceImages
-
-
-TABLE_FLAGS = (
-
-    imgui.TableFlags_.borders_inner_h
-    | imgui.TableFlags_.borders_outer
-    | imgui.TableFlags_.row_bg
-    | imgui.TableFlags_.resizable
-    | imgui.TableFlags_.scroll_x
-    | imgui.TableFlags_.scroll_y
-    | imgui.TableFlags_.sizing_stretch_prop
-
-)
-
-
-def format_bytes(value: int,) -> str:
-
-    number = float(value)
-
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-
-        if number < 1024.0 or unit == "TB":
-
-            return f"{number:.1f} {unit}" if unit != "B" else f"{int(number)} B"
-
-        number /= 1024.0
-
-    return "0 B"
 
 
 def format_duration(seconds: int,) -> str:
