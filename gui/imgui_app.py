@@ -31,6 +31,7 @@ from gui.views import instances as instance_view
 from gui.views import settings as settings_view
 from gui.views import research as research_view
 from gui.views import overview as overview_view
+from gui.views import search as search_view
 from gui.views.common import TABLE_FLAGS, format_bytes
 from gui.views import activity as activity_view, about as about_view
 from gui.views.common import format_duration, one_line, timestamp
@@ -44,7 +45,7 @@ from gui.process_explorer import ProcessDetails, ProcessEntry, ProcessSnapshot
 from gui.provisioning import ProvisioningProfile, ProvisioningResult, TELEPORT_RESOLUTION
 from gui.qemu_devices import QemuDevice, QemuDeviceSnapshot
 from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspaceSnapshot
-from gui.research_tools import RESEARCH_TOOL_BY_KEY, RESEARCH_TOOLS, ResearchToolSpec
+from gui.research_tools import RESEARCH_TOOL_BY_KEY, ResearchToolSpec
 from gui.screen_recording import ScreenRecordingSnapshot
 from gui.snapshots import SnapshotEntry
 from gui.store import GuiStore, InstanceRecord, instance_identifier
@@ -807,241 +808,11 @@ class HarmonyEmulatorApp:
 
     def _render_search_results(self,) -> None:
 
-        needle = self.search.casefold().strip()
-        instances = [
-
-            instance
-            for instance in self.instances
-            if needle
-            in (
-
-                f"{instance.name} {instance.version} "
-                f"{instance.architecture} {instance.config}"
-
-            ).casefold()
-
-        ]
-        image_sets = [
-
-            (instance, images)
-            for instance, images, _size in self.image_sets
-            if needle
-            in (
-
-                f"{instance.name} {instance.version} "
-                + " ".join(str(path) for path in asdict(images).values())
-
-            ).casefold()
-
-        ]
-        downloads = [
-
-            download
-            for download in self.downloads
-            if needle
-            in (
-
-                f"{download.name} {download.url} "
-                f"{download.destination} {download.status}"
-
-            ).casefold()
-
-        ]
-        activities = [
-
-            activity
-            for activity in self.activities
-            if needle
-            in f"{activity.level} {activity.title} {activity.detail}".casefold()
-
-        ][:100]
-        tools = [
-
-            tool
-            for tool in RESEARCH_TOOLS
-            if needle in f"{tool.title} {tool.category} {tool.description}".casefold()
-
-        ]
-        sections = [
-
-            name
-            for name, _icon in self.NAVIGATION
-            if needle in name.casefold()
-
-        ]
-        total = (
-
-            len(instances)
-            + len(image_sets)
-            + len(downloads)
-            + len(activities)
-            + len(tools)
-            + len(sections)
-
-        )
-        imgui.text(f'Results for "{self.search}"')
-        imgui.same_line()
-        imgui.text_colored(palette(self.dark)["muted"], f"{total} results")
-        imgui.separator()
-
-        if not total:
-
-            self._empty_state(
-
-                "No matching resources",
-                "Try an instance name, version, path, activity or section.",
-
-            )
-
-            return
-
-        if instances and imgui.collapsing_header(
-
-            "Instances",
-            imgui.TreeNodeFlags_.default_open,
-
-        ):
-
-            for instance in instances:
-
-                if imgui.selectable(
-
-                    f"{instance.name}##search-instance-{instance.id}",
-                    False,
-
-                )[0]:
-
-                    self.search = ""
-                    self.detail_instance_id = instance.id
-
-                self._render_search_metadata(
-
-                    f"{instance.version}  |  {instance.architecture}"
-
-                )
-
-        if image_sets and imgui.collapsing_header(
-
-            "Image Sets",
-            imgui.TreeNodeFlags_.default_open,
-
-        ):
-
-            for instance, images in image_sets:
-
-                if imgui.selectable(
-
-                    f"{instance.name}##search-images-{instance.id}",
-                    False,
-
-                )[0]:
-
-                    self.search = ""
-                    self.page = "Images"
-
-                self._render_search_metadata(Path(images.system).name)
-
-        if downloads and imgui.collapsing_header(
-
-            "Downloads",
-            imgui.TreeNodeFlags_.default_open,
-
-        ):
-
-            for download in downloads:
-
-                if imgui.selectable(
-
-                    f"{download.name}##search-download-{download.id}",
-                    False,
-
-                )[0]:
-
-                    self.search = ""
-                    self.page = "Downloads"
-
-                self._render_search_metadata(download.status, status=True)
-
-        if activities and imgui.collapsing_header(
-
-            "Activity",
-            imgui.TreeNodeFlags_.default_open,
-
-        ):
-
-            for index, activity in enumerate(activities):
-
-                if imgui.selectable(
-
-                    f"{activity.title}##search-activity-{index}",
-                    False,
-
-                )[0]:
-
-                    self.search = ""
-                    self.page = "Activity"
-
-                self._render_search_metadata(timestamp(activity.timestamp))
-
-        if tools and imgui.collapsing_header(
-
-            "Research",
-            imgui.TreeNodeFlags_.default_open,
-
-        ):
-
-            for tool in tools:
-
-                if imgui.selectable(
-
-                    f"{tool.title}##search-tool-{tool.key}",
-                    False,
-
-                )[0]:
-
-                    self.search = ""
-                    self.page = "Research"
-                    self.research_category = tool.category
-
-                self._render_search_metadata(tool.category)
-
-        if sections and imgui.collapsing_header(
-
-            "Sections",
-            imgui.TreeNodeFlags_.default_open,
-
-        ):
-
-            for name in sections:
-
-                if imgui.selectable(f"{name}##search-section", False)[0]:
-
-                    self.search = ""
-                    self.page = name
+        search_view.render(self)
 
     def _render_search_metadata(self, value: str, status: bool = False,) -> None:
 
-        wide = imgui.get_window_width() >= 620.0
-
-        if wide:
-
-            imgui.same_line(340.0)
-
-        else:
-
-            imgui.indent(16.0)
-
-        if status:
-
-            self._status_text(value)
-
-        else:
-
-            imgui.text_colored(palette(self.dark)["muted"], value)
-
-        if not wide:
-
-            imgui.unindent(16.0)
+        search_view.render_metadata(self, value, status)
 
     def _render_instance_detail(self,) -> None:
 
