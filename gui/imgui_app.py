@@ -30,6 +30,7 @@ from gui.imgui_theme import apply_theme, palette
 from gui.views import downloads as download_view, images as image_view
 from gui.views import instances as instance_view
 from gui.views import settings as settings_view
+from gui.views import research as research_view
 from gui.views.common import TABLE_FLAGS, format_bytes
 from gui.views import activity as activity_view, about as about_view
 from gui.views.common import one_line, timestamp
@@ -920,85 +921,7 @@ class HarmonyEmulatorApp:
 
     def _render_research(self,) -> None:
 
-        if not self.instances:
-
-            self._empty_state(
-
-                "No instances",
-                "Create an instance before opening the research tools.",
-
-            )
-
-            return
-
-        self.research_target = min(self.research_target, len(self.instances) - 1)
-        labels = [f"{instance.name}  [{instance.id}]" for instance in self.instances]
-        imgui.text_colored(palette(self.dark)["muted"], "TARGET INSTANCE")
-        imgui.same_line()
-        imgui.set_next_item_width(max(240.0, imgui.get_content_region_avail().x * 0.45))
-        _, self.research_target = imgui.combo(
-
-            "##research-target",
-            self.research_target,
-            labels,
-
-        )
-        imgui.same_line()
-
-        for index, category in enumerate(("Runtime", "Analysis", "Workflow")):
-
-            if index:
-
-                imgui.same_line()
-
-            if self._nav_button(
-
-                category,
-                self.research_category == category,
-                104.0,
-                f"research-{category}",
-
-            ):
-
-                self.research_category = category
-
-        imgui.separator()
-        tools = [
-
-            tool
-            for tool in RESEARCH_TOOLS
-            if tool.category == self.research_category
-
-        ]
-        available = imgui.get_content_region_avail().x
-        columns = 1 if available < 720.0 else 2
-        card_width = max(300.0, (available - 8.0) / columns)
-
-        for index, tool in enumerate(tools):
-
-            imgui.push_id(tool.key)
-            imgui.begin_child("tool-card", (card_width, 116.0), imgui.ChildFlags_.borders)
-            imgui.text(tool.title)
-            imgui.same_line(self._right_x(75.0))
-            imgui.text_colored(palette(self.dark)["muted"], tool.category.upper())
-            imgui.text_wrapped(tool.description)
-            imgui.set_cursor_pos_y(max(imgui.get_cursor_pos_y(), 76.0))
-
-            if imgui.button("Open", (70.0, 27.0)):
-
-                self._open_research_tool(
-
-                    tool.key,
-                    self.instances[self.research_target],
-
-                )
-
-            imgui.end_child()
-            imgui.pop_id()
-
-            if index % columns != columns - 1:
-
-                imgui.same_line()
+        research_view.render(self)
 
     def _render_settings(self,) -> None:
 
