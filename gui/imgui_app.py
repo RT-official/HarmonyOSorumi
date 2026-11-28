@@ -44,6 +44,8 @@ from gui.views import properties as property_view
 from gui.views import arkui as arkui_view
 from gui.views import snapshots as snapshot_view
 from gui.views import widgets as widgets_view
+from gui.views import layout as layout_view
+from gui.views import notifications as notifications_view
 from gui.views.common import TABLE_FLAGS, format_bytes
 from gui.views import activity as activity_view, about as about_view
 from gui.views.common import format_duration, one_line, timestamp
@@ -467,251 +469,15 @@ class HarmonyEmulatorApp:
 
     def _render_shell(self,) -> None:
 
-        available = imgui.get_content_region_avail()
-        compact = available.x < 900.0
-        sidebar_width = 68.0 if compact else 224.0
-        status_height = 30.0
-
-        imgui.push_style_color(imgui.Col_.child_bg, palette(self.dark)["surface_low"])
-        imgui.begin_child(
-
-            "##sidebar",
-            (sidebar_width, -status_height),
-            imgui.ChildFlags_.borders,
-
-        )
-        self._render_brand(compact)
-        imgui.separator()
-
-        for name, icon_value in self.NAVIGATION:
-
-            label = icon_value if compact else f"{icon_value}  {name}"
-
-            selected = self.page == name and not self.detail_instance_id
-
-            if self._nav_button(label, selected, sidebar_width - 16.0, name):
-
-                self.page = name
-                self.detail_instance_id = ""
-                self.search = ""
-
-            if compact and imgui.is_item_hovered():
-
-                imgui.set_tooltip(name)
-
-        if not compact:
-
-            imgui.set_cursor_pos_y(
-
-                max(imgui.get_cursor_pos_y(), imgui.get_window_height() - 72.0)
-
-            )
-
-            imgui.text_colored(palette(self.dark)["muted"], f"QEMU  {self.tool_status['qemu']}")
-            imgui.text_colored(palette(self.dark)["muted"], f"HDC   {self.tool_status['hdc']}")
-            imgui.text_colored(
-
-                palette(self.dark)["muted"],
-                f"ACCEL {self.tool_status['accelerator']}",
-
-            )
-
-        imgui.end_child()
-        imgui.pop_style_color()
-
-        imgui.same_line(0.0, 0.0)
-        imgui.begin_child("##main", (0.0, -status_height), 0)
-        self._render_topbar()
-        imgui.separator()
-        imgui.begin_child("##content", (0.0, 0.0), 0)
-
-        if self.search.strip():
-
-            self._render_search_results()
-
-        elif self.detail_instance_id:
-
-            self._render_instance_detail()
-
-        elif self.page == "Overview":
-
-            self._render_overview()
-
-        elif self.page == "Instances":
-
-            self._render_instances()
-
-        elif self.page == "Images":
-
-            self._render_images()
-
-        elif self.page == "Downloads":
-
-            self._render_downloads()
-
-        elif self.page == "Activity":
-
-            self._render_activity()
-
-        elif self.page == "Research":
-
-            self._render_research()
-
-        elif self.page == "Settings":
-
-            self._render_settings()
-
-        elif self.page == "About":
-
-            self._render_about()
-
-        else:
-
-            self._render_placeholder()
-
-        imgui.end_child()
-        imgui.end_child()
-
-        imgui.separator()
-        runtime = (
-
-            f"Running PID {self.status_snapshot.pid}"
-            if self.status_snapshot.running
-            else "Stopped"
-
-        )
-        imgui.text_colored(
-
-            palette(self.dark)["muted"],
-            (
-
-                f"QEMU: {self.tool_status['qemu']}  |  "
-                f"HDC: {self.tool_status['hdc']}  |  "
-                f"{self.tool_status['accelerator']}  |  "
-                f"Runtime: {runtime}  |  Instances: {len(self.instances)}"
-
-            ),
-
-        )
+        return layout_view.render(self)
 
     def _render_brand(self, compact: bool,) -> None:
 
-        try:
-
-            hello_imgui.image_from_asset("harmony-emulator.png", (42.0, 42.0))
-
-        except RuntimeError:
-
-            imgui.button("H", (42.0, 42.0))
-
-        if compact:
-
-            return
-
-        imgui.same_line()
-        imgui.begin_group()
-        imgui.text("HarmonyOS")
-        imgui.text_colored(palette(self.dark)["muted"], "Emulator Manager")
-        imgui.end_group()
+        return layout_view.render_brand(self, compact)
 
     def _render_topbar(self,) -> None:
 
-        imgui.begin_child(
-
-            "##topbar",
-            (0.0, 44.0),
-            0,
-            imgui.WindowFlags_.no_scrollbar | imgui.WindowFlags_.no_scroll_with_mouse,
-
-        )
-        imgui.set_cursor_pos_y(imgui.get_cursor_pos_y() + 5.0)
-        marker = imgui.get_cursor_screen_pos()
-        imgui.get_window_draw_list().add_rect_filled(
-
-            marker,
-            ImVec2(marker.x + 3.0, marker.y + 24.0),
-            imgui.get_color_u32(ImVec4(*palette(self.dark)["primary"])),
-            1.5,
-
-        )
-        imgui.set_cursor_pos_x(imgui.get_cursor_pos_x() + 12.0)
-        imgui.align_text_to_frame_padding()
-
-        if self.font_bold is not None:
-
-            imgui.push_font(self.font_bold, 16.0)
-
-        title = (
-
-            "Search"
-            if self.search.strip()
-            else "Instance Details"
-            if self.detail_instance_id
-            else self.page
-
-        )
-        imgui.text(title)
-
-        if self.font_bold is not None:
-
-            imgui.pop_font()
-
-        if imgui.get_window_width() >= 520.0 or self.search:
-
-            imgui.same_line(132.0)
-            remaining_width = imgui.get_content_region_avail().x
-            search_width = max(80.0, min(360.0, remaining_width - 184.0))
-            imgui.set_next_item_width(search_width)
-            _, self.search = imgui.input_text_with_hint(
-
-                "##global-search",
-                "Search resources...",
-                self.search,
-
-            )
-
-        imgui.same_line(self._right_x(152.0))
-
-        if self._icon_button(fa.ICON_FA_SYNC, "Refresh", "refresh"):
-
-            self._reload_data()
-            self._request_status(force=True)
-            self._toast("Interface data refreshed", "success")
-
-        imgui.same_line()
-
-        if self._icon_button("\uf15c", "System logs", "logs"):
-
-            self._open_modal("Logs")
-
-        imgui.same_line()
-
-        if self._icon_button(fa.ICON_FA_TERMINAL, "HDC Shell", "shell"):
-
-            if self.status_snapshot.running:
-
-                self._open_modal("HDC Shell")
-
-            else:
-
-                self._toast(
-
-                    "Start an instance before opening the HDC shell",
-                    "error",
-
-                )
-
-        imgui.same_line()
-        theme_icon = fa.ICON_FA_SUN if self.dark else fa.ICON_FA_MOON
-
-        if self._icon_button(theme_icon, "Toggle appearance", "theme"):
-
-            self.dark = not self.dark
-            apply_theme(self.dark)
-            self.settings["appearance"] = "Dark" if self.dark else "Light"
-            self.store.save_settings(self.settings)
-
-        imgui.end_child()
+        return layout_view.render_topbar(self)
 
     def _render_overview(self,) -> None:
 
@@ -837,14 +603,7 @@ class HarmonyEmulatorApp:
 
     def _render_placeholder(self,) -> None:
 
-        imgui.spacing()
-        imgui.text(self.page)
-        imgui.text_colored(
-
-            palette(self.dark)["muted"],
-            "This view will use the emulator manager runtime.",
-
-        )
+        return layout_view.render_placeholder(self)
 
     def _primary_button(
 
@@ -1294,64 +1053,7 @@ class HarmonyEmulatorApp:
 
     def _render_toasts(self,) -> None:
 
-        now = time.monotonic()
-        self.toasts = [toast for toast in self.toasts if toast[0] > now]
-
-        if not self.toasts:
-
-            return
-
-        viewport = imgui.get_main_viewport()
-        maximum_width = max(180.0, min(440.0, viewport.work_size.x - 36.0))
-        content_width = max(
-
-            imgui.calc_text_size(message).x for _expiration, _level, message in self.toasts
-
-        )
-        toast_width = min(maximum_width, max(280.0, content_width + 54.0))
-        imgui.set_next_window_pos(
-
-            (
-
-                viewport.work_pos.x + viewport.work_size.x - 18.0,
-                viewport.work_pos.y + 58.0,
-
-            ),
-            imgui.Cond_.always,
-            (1.0, 0.0),
-
-        )
-        imgui.set_next_window_size((toast_width, 0.0), imgui.Cond_.always)
-        imgui.set_next_window_bg_alpha(0.96)
-        flags = (
-
-            imgui.WindowFlags_.no_decoration
-            | imgui.WindowFlags_.always_auto_resize
-            | imgui.WindowFlags_.no_saved_settings
-            | imgui.WindowFlags_.no_focus_on_appearing
-            | imgui.WindowFlags_.no_nav
-
-        )
-        visible, _ = imgui.begin("##notifications", None, flags)
-
-        if visible:
-
-            for _expiration, level, message in self.toasts:
-
-                color = (
-
-                    palette(self.dark)["success"]
-                    if level == "success"
-                    else palette(self.dark)["error"]
-                    if level == "error"
-                    else palette(self.dark)["info"]
-
-                )
-                imgui.text_colored(color, "*")
-                imgui.same_line()
-                imgui.text_wrapped(message)
-
-        imgui.end()
+        return notifications_view.render(self)
 
     def _open_modal(self, name: str, payload: Any = None,) -> None:
 
