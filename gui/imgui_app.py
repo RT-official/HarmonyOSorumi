@@ -24,16 +24,16 @@ from gui.harmony_logs import HarmonyLogEvent, HarmonyLogSnapshot
 from gui.http_proxy import HttpFlow, HttpProxyProvider, HttpProxySnapshot
 from gui.image_catalog import load_catalog
 from gui.image_library import create_instance_disks
-from gui.image_downloads import ACTIVE_DOWNLOAD_STATES
 from gui.input_recording import InputEvent, RecordingSnapshot
 from gui.imgui_theme import apply_theme, palette
 from gui.views import downloads as download_view, images as image_view
 from gui.views import instances as instance_view
 from gui.views import settings as settings_view
 from gui.views import research as research_view
+from gui.views import overview as overview_view
 from gui.views.common import TABLE_FLAGS, format_bytes
 from gui.views import activity as activity_view, about as about_view
-from gui.views.common import one_line, timestamp
+from gui.views.common import format_duration, one_line, timestamp
 from gui.kernel_events import KernelEventSnapshot
 from gui.memory_inspector import MAX_DUMP_SIZE, GuestProcess, MemoryMapSnapshot, MemoryRegion
 from gui.mcp_control import ManagerControl
@@ -53,12 +53,6 @@ from harmony.config import load_device_images, write_device_config
 from harmony.device import DeviceImages
 
 
-def format_duration(seconds: int,) -> str:
-
-    hours, remainder = divmod(max(0, seconds), 3600)
-    minutes, seconds = divmod(remainder, 60)
-
-    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
 
@@ -708,195 +702,7 @@ class HarmonyEmulatorApp:
 
     def _render_overview(self,) -> None:
 
-        imgui.text_colored(palette(self.dark)["muted"], "Dashboard / Main")
-        right = imgui.get_content_region_avail().x - 278.0
-
-        if right > 0:
-
-            imgui.same_line(right)
-
-        if imgui.button(f"{fa.ICON_FA_DOWNLOAD}  Download Image"):
-
-            self.page = "Downloads"
-
-        imgui.same_line()
-
-        if self._primary_button(f"{fa.ICON_FA_PLUS}  Create Instance"):
-
-            self.page = "Instances"
-
-        active_downloads = sum(
-
-            download.status in ACTIVE_DOWNLOAD_STATES
-            for download in self.downloads
-
-        )
-        values = (
-
-            ("Total instances", str(len(self.instances)), ""),
-            ("Running", "1" if self.status_snapshot.running else "0", ""),
-            ("Configured", str(len(self.installed_images)), "image sets"),
-            ("Active downloads", str(active_downloads), ""),
-            ("Used space", format_bytes(self.used_space), ""),
-            ("Accelerator", self.tool_status["accelerator"], ""),
-
-        )
-        available_width = imgui.get_content_region_avail().x
-        columns = 3 if available_width < 900.0 else 6
-        card_width = max(150.0, (available_width - (columns - 1) * 8.0) / columns)
-
-        for index, (label, value, detail) in enumerate(values):
-
-            self._metric(f"metric-{index}", label, value, detail, card_width)
-
-            if index % columns != columns - 1:
-
-                imgui.same_line()
-
-        imgui.begin_child(
-
-            "runtime-summary",
-            (0.0, 62.0),
-            imgui.ChildFlags_.borders,
-
-        )
-        runtime_values = (
-
-            (
-
-                "GLOBAL CPU",
-                f"{self.status_snapshot.cpu_percent:.1f}%"
-                if self.status_snapshot.running
-                else "0%",
-
-            ),
-            ("QEMU RAM", format_bytes(self.status_snapshot.memory_bytes)),
-            ("UPTIME", format_duration(self.status_snapshot.uptime_seconds)),
-            (
-
-                "HDC",
-                f"127.0.0.1:{self.status_snapshot.hdc_port}"
-                if self.status_snapshot.running
-                else "Stopped",
-
-            ),
-            ("BOOTSTRAP", self.status_snapshot.bootstrap),
-
-        )
-        segment = max(140.0, imgui.get_content_region_avail().x / len(runtime_values))
-
-        for index, (label, value) in enumerate(runtime_values):
-
-            imgui.begin_group()
-            imgui.text_colored(palette(self.dark)["muted"], label)
-            imgui.text(value)
-            imgui.end_group()
-
-            if index < len(runtime_values) - 1:
-
-                imgui.same_line((index + 1) * segment)
-
-        imgui.end_child()
-
-        available = imgui.get_content_region_avail()
-        stacked = available.x < 760.0
-        left_width = available.x if stacked else max(360.0, available.x * 0.60)
-        panel_height = max(230.0, available.y if not stacked else available.y * 0.50)
-        imgui.begin_child(
-
-            "recent-instances",
-            (left_width, panel_height),
-            imgui.ChildFlags_.borders,
-
-        )
-        self._section_header(
-
-            "Recent Instances",
-            "View All",
-            lambda: setattr(self, "page", "Instances"),
-
-        )
-
-        if not self.instances:
-
-            self._empty_state(
-
-                "No instances",
-                "Create an instance from a compatible HarmonyOS image set.",
-
-            )
-
-        else:
-
-            for instance in self.instances[:6]:
-
-                active = self._is_active(instance)
-                imgui.push_id(instance.id)
-
-                if imgui.selectable(
-
-                    instance.name,
-                    False,
-                    0,
-                    (max(160.0, left_width - 270.0), 28.0),
-
-                )[0]:
-
-                    self.page = "Instances"
-
-                imgui.same_line()
-                imgui.text_colored(palette(self.dark)["muted"], instance.version)
-                imgui.same_line(left_width - 100.0)
-                self._status_text("Running" if active else "Stopped")
-                imgui.pop_id()
-
-        imgui.end_child()
-
-        if not stacked:
-
-            imgui.same_line()
-
-        imgui.begin_child(
-
-            "recent-activity",
-            (0.0, panel_height),
-            imgui.ChildFlags_.borders,
-
-        )
-        self._section_header(
-
-            "Recent Activity",
-            "View All",
-            lambda: setattr(self, "page", "Activity"),
-
-        )
-
-        for record in self.activities[:6]:
-
-            color = (
-
-                palette(self.dark)["error"]
-                if record.level == "error"
-                else palette(self.dark)["success"]
-                if record.level == "success"
-                else palette(self.dark)["info"]
-
-            )
-            imgui.text_colored(color, "*")
-            imgui.same_line()
-            imgui.text(record.title)
-            imgui.text_colored(palette(self.dark)["muted"], timestamp(record.timestamp))
-
-        if not self.activities:
-
-            self._empty_state(
-
-                "No activity",
-                "Runtime and image operations will appear here.",
-
-            )
-
-        imgui.end_child()
+        overview_view.render(self)
 
     def _render_instances(self,) -> None:
 

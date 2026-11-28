@@ -54,3 +54,11 @@ def one_line(value: str, limit: int = 160,) -> str:
     normalized = " ".join(str(value).split())
 
     return normalized if len(normalized) <= limit else f"{normalized[:limit - 3]}..."
+
+
+def format_duration(seconds: int,) -> str:
+
+    hours, remainder = divmod(max(0, seconds), 3600)
+    minutes, seconds = divmod(remainder, 60)
+
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
