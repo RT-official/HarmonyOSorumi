@@ -20,7 +20,7 @@ class ResearchButtonTests(unittest.TestCase):
         self.app.dark = False
 
     def test_enabled_button_keeps_its_click_and_size(self):
-        with patch('gui.imgui_app.imgui') as imgui:
+        with patch('gui.views.widgets.imgui') as imgui:
             imgui.button.return_value = True
             self.assertTrue(self.app._primary_button('Refresh', (112.0, 0.0)))
             imgui.button.assert_called_once_with('Refresh', (112.0, 0.0))
@@ -29,7 +29,7 @@ class ResearchButtonTests(unittest.TestCase):
             imgui.pop_style_color.assert_called_once_with(4)
 
     def test_disabled_button_does_not_dispatch_an_action(self):
-        with patch('gui.imgui_app.imgui') as imgui:
+        with patch('gui.views.widgets.imgui') as imgui:
             imgui.button.return_value = True
             self.assertFalse(self.app._primary_button('Start Input', disabled=True))
             imgui.begin_disabled.assert_called_once_with(True)
@@ -37,7 +37,7 @@ class ResearchButtonTests(unittest.TestCase):
             imgui.pop_style_color.assert_called_once_with(4)
 
     def test_button_restores_imgui_stacks_on_failure(self):
-        with patch('gui.imgui_app.imgui') as imgui:
+        with patch('gui.views.widgets.imgui') as imgui:
             imgui.button.side_effect = RuntimeError('render failed')
             with self.assertRaisesRegex(RuntimeError, 'render failed'):
                 self.app._primary_button('Refresh', disabled=True)

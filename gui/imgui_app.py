@@ -43,6 +43,7 @@ from gui.views import qemu_devices as qemu_device_view
 from gui.views import properties as property_view
 from gui.views import arkui as arkui_view
 from gui.views import snapshots as snapshot_view
+from gui.views import widgets as widgets_view
 from gui.views.common import TABLE_FLAGS, format_bytes
 from gui.views import activity as activity_view, about as about_view
 from gui.views.common import format_duration, one_line, timestamp
@@ -832,28 +833,7 @@ class HarmonyEmulatorApp:
     @staticmethod
     def _key_value_table(identifier: str, rows: Any,) -> None:
 
-        flags = imgui.TableFlags_.row_bg | imgui.TableFlags_.borders_inner_h
-
-        if imgui.begin_table(identifier, 2, flags):
-
-            imgui.table_setup_column(
-
-                "KEY",
-                imgui.TableColumnFlags_.width_fixed,
-                160.0,
-
-            )
-            imgui.table_setup_column("VALUE", imgui.TableColumnFlags_.width_stretch)
-
-            for label, value in rows:
-
-                imgui.table_next_row()
-                imgui.table_next_column()
-                imgui.text(str(label))
-                imgui.table_next_column()
-                imgui.text_wrapped(str(value))
-
-            imgui.end_table()
+        return widgets_view.key_value_table(identifier, rows)
 
     def _render_placeholder(self,) -> None:
 
@@ -876,23 +856,7 @@ class HarmonyEmulatorApp:
 
     ) -> bool:
 
-        colors = palette(self.dark)
-        imgui.push_style_color(imgui.Col_.button, colors["primary"])
-        imgui.push_style_color(imgui.Col_.button_hovered, colors["primary_hover"])
-        imgui.push_style_color(imgui.Col_.button_active, colors["primary_hover"])
-        imgui.push_style_color(imgui.Col_.text, colors["on_primary"])
-        imgui.begin_disabled(disabled)
-
-        try:
-
-            clicked = imgui.button(label, size)
-
-        finally:
-
-            imgui.end_disabled()
-            imgui.pop_style_color(4)
-
-        return clicked and not disabled
+        return widgets_view.primary_button(self, label, size, disabled=disabled)
 
     def _section_header(
 
@@ -903,37 +867,11 @@ class HarmonyEmulatorApp:
 
     ) -> None:
 
-        imgui.text(title)
-
-        if action:
-
-            action_width = imgui.calc_text_size(action).x + 20.0
-            imgui.same_line(self._right_x(action_width))
-
-            if imgui.small_button(action) and callback is not None:
-
-                callback()
-
-        imgui.separator()
+        return widgets_view.section_header(self, title, action, callback)
 
     def _status_text(self, value: str,) -> None:
 
-        colors = palette(self.dark)
-        normalized = value.casefold()
-        color = (
-
-            colors["success"]
-            if normalized in {"complete", "connected", "ready", "running", "success"}
-            else colors["error"]
-            if normalized in {"error", "failed", "missing"}
-            else colors["warning"]
-            if normalized in {"downloading", "preparing", "queued", "starting", "waiting"}
-            else colors["info"]
-            if normalized == "info"
-            else colors["muted"]
-
-        )
-        imgui.text_colored(color, value)
+        return widgets_view.status_text(self, value)
 
     def _metric(
 
@@ -946,17 +884,7 @@ class HarmonyEmulatorApp:
 
     ) -> None:
 
-        imgui.push_style_color(imgui.Col_.child_bg, palette(self.dark)["surface"])
-        imgui.begin_child(identifier, (width, 88.0), imgui.ChildFlags_.borders)
-        imgui.text_colored(palette(self.dark)["muted"], label.upper())
-        imgui.text(value)
-
-        if detail:
-
-            imgui.text_colored(palette(self.dark)["muted"], detail)
-
-        imgui.end_child()
-        imgui.pop_style_color()
+        return widgets_view.metric(self, identifier, label, value, detail, width)
 
     def _is_active(self, instance: Any,) -> bool:
 
@@ -976,10 +904,7 @@ class HarmonyEmulatorApp:
 
     def _empty_state(self, title: str, detail: str,) -> None:
 
-        imgui.spacing()
-        imgui.spacing()
-        imgui.text(title)
-        imgui.text_colored(palette(self.dark)["muted"], detail)
+        return widgets_view.empty_state(self, title, detail)
 
     def _request_status(self, force: bool = False,) -> None:
 
@@ -1609,9 +1534,7 @@ class HarmonyEmulatorApp:
 
     ) -> None:
 
-        imgui.text_colored(imgui.get_style_color_vec4(imgui.Col_.text_disabled), label.upper())
-        imgui.set_next_item_width(-1.0)
-        _, form[key] = imgui.input_text_with_hint(f"##{key}", hint, str(form[key]))
+        return widgets_view.form_text(label, key, form, hint)
 
     def _render_instance_modal(self,) -> None:
 
@@ -7568,20 +7491,7 @@ class HarmonyEmulatorApp:
 
     ) -> bool:
 
-        colors = palette(self.dark)
-
-        if active:
-
-            imgui.push_style_color(imgui.Col_.button, colors["selection"])
-            imgui.push_style_color(imgui.Col_.button_hovered, colors["selection"])
-
-        clicked = imgui.button(f"{label}##nav-{identifier}", (width, 36.0))
-
-        if active:
-
-            imgui.pop_style_color(2)
-
-        return clicked
+        return widgets_view.nav_button(self, label, active, width, identifier)
 
     @staticmethod
     def _icon_button(
@@ -7593,25 +7503,12 @@ class HarmonyEmulatorApp:
 
     ) -> bool:
 
-        imgui.begin_disabled(disabled)
-        clicked = imgui.button(f"{icon_value}##top-{identifier}", (32.0, 30.0))
-        imgui.end_disabled()
-
-        if imgui.is_item_hovered(imgui.HoveredFlags_.allow_when_disabled):
-
-            imgui.set_tooltip(tooltip)
-
-        return clicked and not disabled
+        return widgets_view.icon_button(icon_value, tooltip, identifier, disabled)
 
     @staticmethod
     def _right_x(width: float,) -> float:
 
-        return max(
-
-            imgui.get_cursor_pos_x(),
-            imgui.get_window_width() - width - imgui.get_style().window_padding.x,
-
-        )
+        return widgets_view.right_x(width)
 
 
 def main() -> None:
