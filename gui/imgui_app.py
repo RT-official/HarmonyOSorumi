@@ -29,6 +29,8 @@ from gui.input_recording import InputEvent, RecordingSnapshot
 from gui.imgui_theme import apply_theme, palette
 from gui.views import downloads as download_view, images as image_view
 from gui.views.common import TABLE_FLAGS, format_bytes
+from gui.views import activity as activity_view
+from gui.views.common import one_line, timestamp
 from gui.kernel_events import KernelEventSnapshot
 from gui.memory_inspector import MAX_DUMP_SIZE, GuestProcess, MemoryMapSnapshot, MemoryRegion
 from gui.mcp_control import ManagerControl
@@ -56,26 +58,8 @@ def format_duration(seconds: int,) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
-def timestamp(value: str,) -> str:
-
-    if not value:
-
-        return "Never"
-
-    try:
-
-        return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M")
-
-    except ValueError:
-
-        return value
 
 
-def one_line(value: str, limit: int = 160,) -> str:
-
-    normalized = " ".join(str(value).split())
-
-    return normalized if len(normalized) <= limit else f"{normalized[:limit - 3]}..."
 
 
 class HarmonyEmulatorApp:
@@ -1092,57 +1076,7 @@ class HarmonyEmulatorApp:
 
     def _render_activity(self,) -> None:
 
-        filters = ("All", "Success", "Info", "Error")
-        current = filters.index(self.activity_filter)
-        imgui.set_next_item_width(180.0)
-        changed, current = imgui.combo("##activity-filter", current, filters)
-
-        if changed:
-
-            self.activity_filter = filters[current]
-
-        imgui.same_line(self._right_x(60.0))
-
-        if imgui.button("Clear"):
-
-            self._open_modal("Clear Activity")
-
-        selected = self.activity_filter.casefold()
-        records = [
-
-            record
-            for record in self.activities
-            if selected == "all" or record.level.casefold() == selected
-
-        ]
-
-        if imgui.begin_table("activity-table", 4, TABLE_FLAGS, (0.0, -1.0)):
-
-            imgui.table_setup_column("LEVEL", imgui.TableColumnFlags_.width_fixed, 90.0)
-            imgui.table_setup_column("EVENT", imgui.TableColumnFlags_.width_fixed, 220.0)
-            imgui.table_setup_column("DETAIL", imgui.TableColumnFlags_.width_stretch, 1.0)
-            imgui.table_setup_column("TIMESTAMP", imgui.TableColumnFlags_.width_fixed, 150.0)
-            imgui.table_headers_row()
-            clipper = imgui.ListClipper()
-            clipper.begin(len(records))
-
-            while clipper.step():
-
-                for index in range(clipper.display_start, clipper.display_end):
-
-                    record = records[index]
-                    imgui.table_next_row()
-                    imgui.table_next_column()
-                    self._status_text(record.level.title())
-                    imgui.table_next_column()
-                    imgui.text(one_line(record.title, 80))
-                    imgui.table_next_column()
-                    imgui.text(one_line(record.detail, 220))
-                    imgui.table_next_column()
-                    imgui.text(timestamp(record.timestamp))
-
-            clipper.end()
-            imgui.end_table()
+        activity_view.render(self)
 
     def _render_research(self,) -> None:
 

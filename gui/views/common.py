@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from imgui_bundle import imgui
 
 
@@ -30,3 +32,25 @@ def format_bytes(value: int,) -> str:
         number /= 1024.0
 
     return "0 B"
+
+
+def timestamp(value: str,) -> str:
+
+    if not value:
+
+        return "Never"
+
+    try:
+
+        return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M")
+
+    except ValueError:
+
+        return value
+
+
+def one_line(value: str, limit: int = 160,) -> str:
+
+    normalized = " ".join(str(value).split())
+
+    return normalized if len(normalized) <= limit else f"{normalized[:limit - 3]}..."
