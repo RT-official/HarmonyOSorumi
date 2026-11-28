@@ -32,6 +32,7 @@ from gui.views import settings as settings_view
 from gui.views import research as research_view
 from gui.views import overview as overview_view
 from gui.views import search as search_view
+from gui.views import runtime_logs as runtime_log_view, shell as shell_view
 from gui.views.common import TABLE_FLAGS, format_bytes
 from gui.views import activity as activity_view, about as about_view
 from gui.views.common import format_duration, one_line, timestamp
@@ -2029,139 +2030,11 @@ class HarmonyEmulatorApp:
 
     def _render_logs_modal(self,) -> None:
 
-        if not self._begin_modal("Logs", (980.0, 680.0)):
-
-            return
-
-        sources = ("QEMU", "Serial", "Bootstrap")
-        changed, self.log_source = imgui.combo("Source", self.log_source, sources)
-
-        if changed:
-
-            self._load_log()
-
-        imgui.same_line()
-
-        if imgui.button(f"{fa.ICON_FA_SYNC}  Refresh"):
-
-            self._load_log()
-
-        imgui.same_line()
-
-        if imgui.button(f"{fa.ICON_FA_COPY}  Copy"):
-
-            imgui.set_clipboard_text(self.log_text)
-            self._toast("Log copied", "success")
-
-        imgui.input_text_multiline(
-
-            "##log-output",
-            self.log_text,
-            (-1.0, -48.0),
-            imgui.InputTextFlags_.read_only,
-
-        )
-
-        if imgui.button("Close", (90.0, 32.0)):
-
-            self._close_modal()
-
-        imgui.end_popup()
+        runtime_log_view.render(self)
 
     def _render_shell_modal(self,) -> None:
 
-        if not self._begin_modal("HDC Shell", (960.0, 700.0)):
-
-            return
-
-        connected = self.tool_status["hdc"]
-        color = (
-
-            palette(self.dark)["success"]
-            if connected in {"Connected", "Ready"}
-            else palette(self.dark)["warning"]
-            if connected in {"Starting", "Waiting"}
-            else palette(self.dark)["error"]
-
-        )
-        imgui.text_colored(color, f"*  {connected.upper()}")
-        imgui.same_line()
-        imgui.text_colored(
-
-            palette(self.dark)["muted"],
-            f"TARGET  127.0.0.1:{self.status_snapshot.hdc_port}",
-
-        )
-        imgui.same_line(self._right_x(220.0))
-        imgui.text(f"CWD  {self.shell_cwd}")
-        output_height = max(260.0, imgui.get_content_region_avail().y - 112.0)
-        imgui.push_style_color(imgui.Col_.child_bg, (0.025, 0.03, 0.035, 1.0))
-        imgui.push_style_color(imgui.Col_.text, (0.92, 0.94, 0.96, 1.0))
-        imgui.begin_child(
-
-            "##shell-output",
-            (-1.0, output_height),
-            imgui.ChildFlags_.borders,
-            imgui.WindowFlags_.horizontal_scrollbar,
-
-        )
-        imgui.text_unformatted(self.shell_output[-self.MAX_SHELL_OUTPUT:])
-
-        if self.shell_scroll_pending:
-
-            imgui.set_scroll_here_y(1.0)
-            self.shell_scroll_pending = False
-
-        imgui.end_child()
-        imgui.pop_style_color(2)
-        imgui.text_colored(
-
-            palette(self.dark)["success"],
-            f"root@harmony:{self.shell_cwd} #",
-
-        )
-        imgui.same_line()
-        imgui.set_next_item_width(-78.0)
-        imgui.begin_disabled(self.shell_busy)
-        submitted, self.shell_command = imgui.input_text_with_hint(
-
-            "##shell-command",
-            "Enter an HDC shell command",
-            self.shell_command,
-            imgui.InputTextFlags_.enter_returns_true,
-
-        )
-        imgui.same_line()
-        run = self._primary_button("Run", (68.0, 0.0))
-        imgui.end_disabled()
-
-        if run or submitted:
-
-            self._run_shell()
-
-        if imgui.button("Clear"):
-
-            self.shell_output = ""
-
-        imgui.same_line()
-
-        if imgui.button("Copy Output"):
-
-            imgui.set_clipboard_text(self.shell_output)
-            self._toast("Shell output copied", "success")
-
-        imgui.same_line()
-
-        if imgui.button("Close"):
-
-            self._close_modal()
-
-        if self.shell_busy:
-
-            imgui.same_line()
-            imgui.text_colored(palette(self.dark)["muted"], "Running command...")
-
-        imgui.end_popup()
+        shell_view.render(self)
 
     def _run_shell(self,) -> None:
 
