@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import queue
 import re
 import shlex
@@ -8,63 +7,65 @@ import shutil
 import threading
 import time
 from dataclasses import asdict
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from imgui_bundle import ImVec2, ImVec4, hello_imgui, icons_fontawesome_4 as fa, imgui, immapp
-from imgui_bundle import portable_file_dialogs as pfd
+from imgui_bundle import hello_imgui, icons_fontawesome_4 as fa, imgui, immapp
 
 from gui.application_manager import ApplicationDetails, ApplicationEntry, ApplicationSnapshot
 from gui.arkui_inspector import ArkUiNode, ArkUiSnapshot
 from gui.backend import EmulatorBackend, RuntimeSnapshot
 from gui.crash_analyzer import CrashArtifact, CrashReport, CrashSnapshot
 from gui.filesystem_explorer import FileSystemEntry, FileSystemSnapshot
-from gui.harmony_logs import HarmonyLogEvent, HarmonyLogSnapshot
+from gui.harmony_logs import HarmonyLogEvent
 from gui.http_proxy import HttpFlow, HttpProxyProvider, HttpProxySnapshot
 from gui.image_catalog import load_catalog
 from gui.image_library import create_instance_disks
-from gui.input_recording import InputEvent, RecordingSnapshot
+from gui.input_recording import InputEvent
 from gui.imgui_theme import apply_theme, palette
-from gui.views import downloads as download_view, images as image_view
-from gui.views import instances as instance_view
-from gui.views import settings as settings_view
-from gui.views import research as research_view
-from gui.views import overview as overview_view
-from gui.views import search as search_view
-from gui.views import runtime_logs as runtime_log_view, shell as shell_view
-from gui.views import processes as process_view
-from gui.views import applications as application_view
-from gui.views import filesystem as filesystem_view
-from gui.views import memory as memory_view
-from gui.views import crashes as crash_view
-from gui.views import kernel_events as kernel_event_view
-from gui.views import qemu_devices as qemu_device_view
-from gui.views import properties as property_view
-from gui.views import arkui as arkui_view
-from gui.views import snapshots as snapshot_view
-from gui.views import widgets as widgets_view
-from gui.views import layout as layout_view
-from gui.views import notifications as notifications_view
-from gui.views import dialogs as dialogs_view
-from gui.views import research_dialog as research_dialog_view
-from gui.views import network as network_view
-from gui.views import http_proxy as http_proxy_view
-from gui.views import harmony_logs as harmony_logs_view
-from gui.views import recording as recording_view
-from gui.views import provisioning as provisioning_view
-from gui.views import workspace as workspace_view
-from gui.views.common import TABLE_FLAGS, format_bytes
-from gui.views import activity as activity_view, about as about_view
-from gui.views.common import format_duration, one_line, timestamp
-from gui.kernel_events import KernelEventSnapshot
+from gui.views import (
+    about as about_view,
+    activity as activity_view,
+    applications as application_view,
+    arkui as arkui_view,
+    crashes as crash_view,
+    dialogs as dialogs_view,
+    downloads as download_view,
+    filesystem as filesystem_view,
+    harmony_logs as harmony_logs_view,
+    http_proxy as http_proxy_view,
+    images as image_view,
+    instances as instance_view,
+    kernel_events as kernel_event_view,
+    layout as layout_view,
+    memory as memory_view,
+    network as network_view,
+    notifications as notifications_view,
+    overview as overview_view,
+    processes as process_view,
+    properties as property_view,
+    provisioning as provisioning_view,
+    qemu_devices as qemu_device_view,
+    recording as recording_view,
+    research as research_view,
+    research_dialog as research_dialog_view,
+    runtime_logs as runtime_log_view,
+    search as search_view,
+    settings as settings_view,
+    shell as shell_view,
+    snapshots as snapshot_view,
+    syscalls as syscalls_view,
+    widgets as widgets_view,
+    workspace as workspace_view,
+)
+from gui.views.common import TABLE_FLAGS, format_bytes, format_duration, one_line, timestamp
 from gui.memory_inspector import GuestProcess, MemoryMapSnapshot, MemoryRegion
 from gui.mcp_control import ManagerControl
 from gui.mcp_server import McpService
 from gui.mcp_research import ResearchUpdate
 from gui.network_monitor import NetworkPacket, NetworkSnapshot, NetworkSocket, PacketSnapshot
 from gui.process_explorer import ProcessDetails, ProcessEntry, ProcessSnapshot
-from gui.provisioning import ProvisioningProfile, ProvisioningResult, TELEPORT_RESOLUTION
+from gui.provisioning import ProvisioningProfile, ProvisioningResult
 from gui.qemu_devices import QemuDevice, QemuDeviceSnapshot
 from gui.research_workspace import ResearchArtifact, ResearchSession, ResearchWorkspaceSnapshot
 from gui.research_tools import RESEARCH_TOOL_BY_KEY, ResearchToolSpec
@@ -2560,7 +2561,6 @@ class HarmonyEmulatorApp:
             daemon=True,
         ).start()
 
-
     def _refresh_harmony_logs(self,) -> None:
 
         if not self.harmony_logs_dirty or time.monotonic() - self.harmony_logs_refreshed_at < 0.05:
@@ -4050,7 +4050,6 @@ class HarmonyEmulatorApp:
         self.backend.delete_provisioning_profile(identifier)
         self._load_provisioning_profiles()
 
-
     def _load_provisioning_profiles(self,) -> None:
 
         self.provisioning_profiles = self.backend.provisioning_profiles()
@@ -4484,299 +4483,7 @@ class HarmonyEmulatorApp:
 
     def _render_syscall_trace_modal(self, spec: ResearchToolSpec, instance: InstanceRecord,) -> None:
 
-        if not self._begin_modal("Research Tool", (1180.0, 760.0)):
-
-            return
-
-        active = self._is_active(instance)
-        trace = self.syscall_trace
-        capturing = trace.state in {"Starting", "Running", "Paused", "Stopping"}
-
-        imgui.text(spec.title)
-        imgui.text_colored(
-
-            palette(self.dark)["muted"],
-            "Stream Linux x86_64 syscall entry and exit events from the guest tracefs instance.",
-
-        )
-        imgui.begin_child(
-
-            "syscall-summary",
-            (0.0, 72.0),
-            imgui.ChildFlags_.borders,
-
-        )
-        values = (
-
-            ("INSTANCE", instance.name),
-            ("PROVIDER", "tracefs / raw_syscalls / 362 signatures"),
-            ("STATE", trace.state),
-            ("EVENTS", f"{trace.received:,} received  |  {trace.dropped:,} dropped"),
-
-        )
-        width = max(180.0, imgui.get_content_region_avail().x / 4.0)
-
-        for index, (label, value) in enumerate(values):
-
-            imgui.begin_group()
-            imgui.text_colored(palette(self.dark)["muted"], label)
-
-            if label == "STATE":
-
-                self._status_text(value)
-
-            else:
-
-                imgui.text(value)
-
-            imgui.end_group()
-
-            if index < 3:
-
-                imgui.same_line((index + 1) * width)
-
-        imgui.end_child()
-        imgui.begin_disabled(capturing)
-        imgui.begin_group()
-        imgui.text_colored(palette(self.dark)["muted"], "PROCESS")
-        imgui.set_next_item_width(300.0)
-        _, self.research_filter = imgui.input_text_with_hint(
-
-            "##syscall-process",
-            "All processes, PID or process name",
-            self.research_filter,
-
-        )
-        imgui.end_group()
-        imgui.same_line()
-        imgui.begin_group()
-        imgui.text_colored(palette(self.dark)["muted"], "CATEGORY")
-        imgui.set_next_item_width(190.0)
-        _, self.research_option = imgui.combo(
-
-            "##syscall-category",
-            self.research_option,
-            spec.options,
-
-        )
-        imgui.end_group()
-        imgui.end_disabled()
-        imgui.same_line()
-
-        if not capturing:
-
-            imgui.begin_disabled(not active)
-
-            if self._primary_button(f"{fa.ICON_FA_PLAY}  Start Trace", (126.0, 0.0)) and active:
-
-                self._start_syscall_trace()
-
-            imgui.end_disabled()
-
-        else:
-
-            if trace.state == "Paused":
-
-                if imgui.button(f"{fa.ICON_FA_PLAY}  Resume", (98.0, 0.0)):
-
-                    self.backend.resume_syscall_trace()
-                    self._mark_syscall_trace_dirty()
-
-            elif trace.state == "Running":
-
-                if imgui.button(f"{fa.ICON_FA_PAUSE}  Pause", (98.0, 0.0)):
-
-                    self.backend.pause_syscall_trace()
-                    self._mark_syscall_trace_dirty()
-
-            else:
-
-                imgui.begin_disabled()
-                imgui.button(trace.state, (98.0, 0.0))
-                imgui.end_disabled()
-
-            imgui.same_line()
-
-            if imgui.button(f"{fa.ICON_FA_STOP}  Stop", (82.0, 0.0)):
-
-                self._stop_syscall_trace()
-
-        if not active and not capturing:
-
-            imgui.text_colored(
-
-                palette(self.dark)["error"],
-                "Start this instance before opening a trace session.",
-
-            )
-
-        elif trace.error:
-
-            imgui.text_colored(palette(self.dark)["error"], trace.error)
-
-        else:
-
-            imgui.text_colored(
-
-                palette(self.dark)["muted"],
-                "Known arguments, flags, pathnames, results and errno values are decoded. "
-                "Hover arguments to inspect raw registers.",
-
-            )
-
-        rows = trace.events[-5000:]
-        table_height = max(260.0, imgui.get_content_region_avail().y - 78.0)
-
-        if imgui.begin_table(
-
-            "syscall-results",
-            7,
-            TABLE_FLAGS,
-            (0.0, table_height),
-
-        ):
-
-            imgui.table_setup_scroll_freeze(0, 1)
-            imgui.table_setup_column(
-
-                "TIMESTAMP",
-                imgui.TableColumnFlags_.width_fixed,
-                108.0,
-
-            )
-            imgui.table_setup_column(
-
-                "PROCESS",
-                imgui.TableColumnFlags_.width_fixed,
-                150.0,
-
-            )
-            imgui.table_setup_column(
-
-                "PID / TID",
-                imgui.TableColumnFlags_.width_fixed,
-                112.0,
-
-            )
-            imgui.table_setup_column(
-
-                "SYSCALL",
-                imgui.TableColumnFlags_.width_fixed,
-                150.0,
-
-            )
-            imgui.table_setup_column(
-
-                "ARGUMENTS",
-                imgui.TableColumnFlags_.width_stretch,
-                320.0,
-
-            )
-            imgui.table_setup_column(
-
-                "RESULT",
-                imgui.TableColumnFlags_.width_fixed,
-                82.0,
-
-            )
-            imgui.table_setup_column(
-
-                "DURATION",
-                imgui.TableColumnFlags_.width_fixed,
-                88.0,
-
-            )
-            imgui.table_headers_row()
-            clipper = imgui.ListClipper()
-            clipper.begin(len(rows))
-
-            while clipper.step():
-
-                for index in range(clipper.display_start, clipper.display_end):
-
-                    event = rows[index]
-                    imgui.table_next_row()
-                    imgui.table_next_column()
-                    imgui.text(f"{event.timestamp:.6f}")
-                    imgui.table_next_column()
-                    imgui.text(event.process)
-                    imgui.table_next_column()
-                    imgui.text(f"{event.pid} / {event.tid}")
-                    imgui.table_next_column()
-                    imgui.text(event.name)
-                    imgui.table_next_column()
-                    imgui.text(event.arguments_text())
-
-                    if imgui.is_item_hovered():
-
-                        imgui.set_tooltip(
-
-                            f"Decoded\n{event.arguments_text()}\n\n"
-                            f"Raw registers\n{event.raw_arguments_text()}"
-
-                        )
-
-                    imgui.table_next_column()
-                    imgui.text(event.result_text())
-                    imgui.table_next_column()
-                    imgui.text(
-
-                        "..."
-                        if event.duration_us is None
-                        else f"{event.duration_us:.1f} us"
-
-                    )
-
-            if self.syscall_auto_scroll and trace.received != self.syscall_rendered_count:
-
-                imgui.set_scroll_here_y(1.0)
-                self.syscall_rendered_count = trace.received
-
-            imgui.end_table()
-
-        _, self.syscall_auto_scroll = imgui.checkbox(
-
-            "Auto-scroll",
-            self.syscall_auto_scroll,
-
-        )
-        imgui.same_line()
-
-        if imgui.button("Clear"):
-
-            self.backend.clear_syscall_trace()
-            self._mark_syscall_trace_dirty()
-
-        imgui.same_line(self._right_x(184.0))
-        imgui.begin_disabled(not trace.events)
-
-        if imgui.button(f"{fa.ICON_FA_DOWNLOAD}  Export CSV", (104.0, 30.0)):
-
-            destination = (
-
-                self.root
-                / "runtime"
-                / "gui"
-                / "exports"
-                / f"syscalls-{datetime.now():%Y%m%d-%H%M%S}.csv"
-
-            )
-            self.file_dialog = pfd.save_file(
-
-                "Export syscall trace",
-                str(destination),
-
-            )
-            self.file_dialog_target = ("syscalls", "export")
-
-        imgui.end_disabled()
-        imgui.same_line()
-
-        if imgui.button("Close", (72.0, 30.0)):
-
-            self._close_modal()
-
-        imgui.end_popup()
+        syscalls_view.render(self, spec, instance)
 
     def _start_syscall_trace(self,) -> None:
 
@@ -4880,7 +4587,6 @@ class HarmonyEmulatorApp:
 
         return widgets_view.right_x(width)
 
-
     def _delete_instance(self, instance: InstanceRecord) -> None:
         try:
 
@@ -4903,12 +4609,10 @@ class HarmonyEmulatorApp:
 
             self.modal_error = f"Unable to delete instance: {error}"
 
-
     def _clear_activity(self) -> None:
         self.store.clear_activity()
         self._reload_data()
         self._close_modal()
-
 
 
 def main() -> None:
