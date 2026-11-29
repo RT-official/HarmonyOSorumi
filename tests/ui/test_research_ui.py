@@ -61,25 +61,28 @@ class ResearchButtonTests(unittest.TestCase):
         self.app._toast.assert_called_with('Another device operation is in progress', 'error')
 
     def test_internal_gui_calls_match_their_method_signatures(self):
-        tree = ast.parse(inspect.getsource(HarmonyEmulatorApp))
-        for call in ast.walk(tree):
-            if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
-                continue
-            if not isinstance(call.func.value, ast.Name) or call.func.value.id != 'self':
-                continue
-            method = getattr(HarmonyEmulatorApp, call.func.attr, None)
-            if not callable(method):
-                continue
-            if any(isinstance(arg, ast.Starred) for arg in call.args):
-                continue
-            if any(keyword.arg is None for keyword in call.keywords):
-                continue
-            signature = inspect.signature(getattr(self.app, call.func.attr))
-            with self.subTest(method=call.func.attr, line=call.lineno):
-                signature.bind(
-                    *[Mock() for _ in call.args],
-                    **{keyword.arg: Mock() for keyword in call.keywords},
-                )
+        sources = [('coordinator', inspect.getsource(HarmonyEmulatorApp))]
+        views = Path(inspect.getfile(HarmonyEmulatorApp)).parent / 'views'
+        sources.extend((path.name, path.read_text(encoding='utf-8')) for path in sorted(views.glob('*.py')))
+        for source, text in sources:
+            for call in ast.walk(ast.parse(text)):
+                if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                    continue
+                if not isinstance(call.func.value, ast.Name) or call.func.value.id not in {'self', 'app'}:
+                    continue
+                method = getattr(HarmonyEmulatorApp, call.func.attr, None)
+                if not callable(method):
+                    continue
+                if any(isinstance(arg, ast.Starred) for arg in call.args):
+                    continue
+                if any(keyword.arg is None for keyword in call.keywords):
+                    continue
+                signature = inspect.signature(getattr(self.app, call.func.attr))
+                with self.subTest(source=source, method=call.func.attr, line=call.lineno):
+                    signature.bind(
+                        *[Mock() for _ in call.args],
+                        **{keyword.arg: Mock() for keyword in call.keywords},
+                    )
 
 
 class ResearchRenderTests(unittest.TestCase):
