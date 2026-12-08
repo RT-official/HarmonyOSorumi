@@ -116,7 +116,7 @@ def render(app: HarmonyEmulatorApp, spec: ResearchToolSpec, instance: InstanceRe
 
     elif app.crash_error:
 
-        imgui.text_colored(palette(app.dark)["error"], app.crash_error)
+        imgui.text_colored(palette(app.dark)["error"], app.crash_error.splitlines()[0][:280])
 
     elif app.crash_busy:
 

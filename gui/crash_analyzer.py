@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import re
 import shlex
+from uuid import uuid4
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -165,9 +166,10 @@ class CrashAnalyzerProvider:
 
     def load_report(self, artifact: CrashArtifact,) -> CrashReport:
 
-        command = f"head -c {MAX_PREVIEW_BYTES} {shlex.quote(artifact.remote_path)}"
-        result = open_hdc_shell(self.binary, self.port, [command])
-        text = result.stdout.replace("\x00", "")
+        marker = f"\n__HARMONY_CRASH_PREVIEW_{uuid4().hex}__\n"
+        command = f"head -c {MAX_PREVIEW_BYTES} {shlex.quote(artifact.remote_path)} && printf '\\n%s\\n' {marker.strip()}"
+        result = open_hdc_shell(self.binary, self.port, [command], success_marker=marker)
+        text = result.stdout.removesuffix(marker).replace("\x00", "")
         enriched = replace(
 
             artifact,

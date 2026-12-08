@@ -201,7 +201,7 @@ def wait_for_hdc(binary: Path, port: int, timeout: float, interval: float = 1,) 
     raise HdcCommandError(f"[X] HDC target {target} did not become ready in {timeout:g} seconds{details}")
 
 
-def open_hdc_shell(binary: Path, port: int, command: list[str],) -> subprocess.CompletedProcess[str]:
+def open_hdc_shell(binary: Path, port: int, command: list[str], *, success_marker: str = "") -> subprocess.CompletedProcess[str]:
     """Abre um terminal interativo ou executa argumentos diretamente no guest."""
 
     connect_hdc(binary, port)
@@ -215,7 +215,10 @@ def open_hdc_shell(binary: Path, port: int, command: list[str],) -> subprocess.C
 
     )
 
-    if hdc_session_is_stale(result):
+    def has_marker(result):
+        return bool(success_marker and (result.stdout or "").endswith(success_marker))
+
+    if not has_marker(result) and hdc_session_is_stale(result):
 
         restart_hdc_server(binary)
         connect_hdc(binary, port)
@@ -228,10 +231,13 @@ def open_hdc_shell(binary: Path, port: int, command: list[str],) -> subprocess.C
 
         )
 
-    if not command_succeeded(result):
+    succeeded = result.returncode == 0 and has_marker(result) if success_marker else command_succeeded(result)
+    if not succeeded:
 
         details = command_output(result) or f"exit code {result.returncode}"
 
+        if success_marker:
+            details = details.splitlines()[0][:240]
         raise HdcCommandError(f"[X] HDC shell failed: {details}")
 
     return result
