@@ -141,10 +141,17 @@ class ImageDownloader:
         try:
             self._finish_cancellation(record)
         finally:
-            with self.lock:
+            self._finish_transfer(record, callback)
+
+    def _finish_transfer(self, record: DownloadRecord, callback: Callable[[DownloadRecord], None]) -> None:
+        with self.lock:
+            try:
                 self.store.upsert_download(record)
+            except OSError as error:
+                logging.getLogger(__name__).warning("Could not save download status: %s", error)
+            finally:
                 self.transfers.pop(record.id, None)
-            callback(record)
+        callback(record)
 
     def start(self, image: CatalogImage, callback: Callable[[DownloadRecord], None]) -> DownloadRecord:
         # Resolve the identifier again so callers cannot supply an arbitrary URL.
@@ -361,7 +368,10 @@ class ImageDownloader:
                 registered = True
                 record.status = "Complete"
                 record.progress = 1.0
-                self.store.upsert_download(record)
+                try:
+                    self.store.upsert_download(record)
+                except OSError as error:
+                    logging.getLogger(__name__).warning("Could not save completed download: %s", error)
             try:
                 self.store.add_activity('success', 'Image downloaded and verified', record.name)
             except (OSError, ValueError):
@@ -384,10 +394,7 @@ class ImageDownloader:
             if staging.exists():
                 shutil.rmtree(staging, ignore_errors=True)
             record.speed = 0.0
-            with self.lock:
-                self.store.upsert_download(record)
-                self.transfers.pop(record.id, None)
-            callback(record)
+            self._finish_transfer(record, callback)
 
     def prepare_installed(self, identifier: str, callback: Callable[[bool, str], None]) -> None:
         catalog = next((entry for entry in load_catalog(self.root) if entry.identifier == identifier), None)

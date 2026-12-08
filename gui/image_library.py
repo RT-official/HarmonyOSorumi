@@ -43,6 +43,23 @@ def qemu_img_binary(qemu_binary: Path,) -> Path:
     raise RuntimeError("qemu-img was not found")
 
 
+def clone_instance_disks(images: DeviceImages, directory: Path, qemu_binary: Path) -> DeviceImages:
+    tool = qemu_img_binary(qemu_binary)
+    destination = directory / "disks"
+    destination.mkdir()
+    disks = {}
+    for name in ("system", "vendor", "sys_prod", "userdata", "cache"):
+        output = destination / f"{name}.img.qcow2"
+        result = subprocess.run(
+            [str(tool), "convert", "-O", "qcow2", str(getattr(images, name)), str(output)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        if result.returncode:
+            raise RuntimeError(result.stdout.strip() or f"Could not clone {name} disk")
+        disks[name] = output
+    return DeviceImages(kernel=images.kernel, ramdisk=images.ramdisk, **disks)
+
+
 def create_instance_disks(
 
     image: object,

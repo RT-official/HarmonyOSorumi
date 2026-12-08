@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import queue
 import re
 import shlex
@@ -20,7 +21,7 @@ from gui.filesystem_explorer import FileSystemEntry, FileSystemSnapshot
 from gui.harmony_logs import HarmonyLogEvent
 from gui.http_proxy import HttpFlow, HttpProxyProvider, HttpProxySnapshot
 from gui.image_catalog import load_catalog
-from gui.image_library import create_instance_disks
+from gui.image_library import clone_instance_disks, create_instance_disks
 from gui.input_recording import InputEvent
 from gui.imgui_theme import apply_theme, palette
 from gui.views import (
@@ -1008,9 +1009,13 @@ class HarmonyEmulatorApp:
 
     def _clone_instance(self, instance: InstanceRecord,) -> None:
 
+        directory_created = None
         try:
 
+            if self._is_active(instance):
+                raise ValueError("Stop the instance before cloning it")
             source = Path(instance.config)
+            images = load_device_images(source)
             directory = self.store.data_directory / "instances" / f"{instance.id}-copy"
             suffix = 2
 
@@ -1026,8 +1031,10 @@ class HarmonyEmulatorApp:
                 suffix += 1
 
             directory.mkdir(parents=True)
+            directory_created = directory
             config = directory / "device.json"
-            shutil.copyfile(source, config)
+            images = clone_instance_disks(images, directory, self.backend.qemu_binary)
+            write_device_config(config, images)
             hdc_port = instance.hdc_port + 1 if instance.hdc_port < 65535 else instance.hdc_port
             clone = self.store.create_instance(
 
@@ -1043,13 +1050,22 @@ class HarmonyEmulatorApp:
                 hdc_port=hdc_port,
 
             )
-            self.store.add_activity("success", "Instance cloned", clone.name, clone.id)
+            directory_created = None
+            self._record_instance_activity("Instance cloned", clone)
             self._reload_data()
             self._toast(f"Created {clone.name}", "success")
 
-        except OSError as error:
+        except (OSError, RuntimeError, ValueError) as error:
 
+            if directory_created is not None:
+                shutil.rmtree(directory_created, ignore_errors=True)
             self._toast(f"Unable to clone instance: {error}", "error")
+
+    def _record_instance_activity(self, title: str, record: InstanceRecord) -> None:
+        try:
+            self.store.add_activity("success", title, record.name, record.id)
+        except OSError:
+            logging.getLogger(__name__).warning("Could not save instance activity: %s", title, exc_info=True)
 
     def _toast(self, message: str, level: str = "info", duration: float = 4.0,) -> None:
 
@@ -1314,7 +1330,8 @@ class HarmonyEmulatorApp:
 
                 )
 
-            self.store.add_activity("success", "Instance configured", record.name, record.id)
+            created_directory = None
+            self._record_instance_activity("Instance configured", record)
             self._reload_data()
             self._toast(f"Configured {record.name}", "success")
             self._close_modal()

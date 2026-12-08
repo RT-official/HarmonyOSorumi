@@ -572,6 +572,34 @@ class ImageDownloadTests(unittest.TestCase):
         self.assertEqual(len(self.store.images()), 1)
         self.assertTrue(Path(record.destination).exists())
 
+    def test_terminal_write_failure_releases_transfer_and_notifies(self):
+        save = self.store.upsert_download
+        completed = threading.Event()
+        notifications = []
+
+        def save_progress(record):
+            if record.status == 'Complete':
+                raise OSError('Download registry unavailable')
+            save(record)
+
+        def notify(record):
+            if record.status == 'Complete':
+                notifications.append(record.id)
+                completed.set()
+
+        def open_part(_source, _image, part, offset=0):
+            return Response(self.parts[part.order - 1])
+
+        with patch.object(self.store, 'upsert_download', side_effect=save_progress), patch.object(
+            ReleaseSource, 'open', open_part
+        ):
+            record = self.downloader.start(self.entry(), notify)
+            self.assertTrue(completed.wait(5))
+        self.assertEqual(notifications, [record.id])
+        self.assertNotIn(record.id, self.downloader.transfers)
+        self.assertTrue(Path(record.destination).is_dir())
+        self.assertEqual(len(self.store.images()), 1)
+
     def test_invalid_cache_is_not_credited_toward_free_space(self):
         cache = self.root / 'downloads/.sample-image-parts'
         cache.mkdir(parents=True)
