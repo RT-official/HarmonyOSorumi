@@ -4,6 +4,10 @@ Manage HarmonyOS NEXT devices from a desktop interface. Download system images, 
 
 [Website](https://harmony.keowu.re/) | [Documentation](https://harmony.keowu.re/docs/)
 
+
+https://github.com/user-attachments/assets/21d9e1f8-65b5-4975-8d5a-9a1505b4ae4f
+
+
 ![Kurumi desktop manager](imgs/screen1.png)
 
 ## Contents
