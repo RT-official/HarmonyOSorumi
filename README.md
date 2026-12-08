@@ -12,13 +12,13 @@ https://github.com/user-attachments/assets/21d9e1f8-65b5-4975-8d5a-9a1505b4ae4f
 
 Run the installer from a regular terminal, not as root or Administrator. Both installers build QEMU and HDC locally. No Huawei SDK is required.
 
-### Linux (Ubuntu 24.04 x86-64)
+### Linux
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/keowu/HarmonyOS/main/install.sh | bash -s -- --install-deps
 ```
 
-### Windows (x64 PowerShell)
+### Windows x64
 
 ```powershell
 irm https://raw.githubusercontent.com/keowu/HarmonyOS/main/install.ps1 | iex
@@ -51,13 +51,6 @@ Guest behavior was correlated with `HarmonyOS-libdgles.i64`, `HarmonyOS-libdispl
 Comments in the Teleport device identify the procedures recovered in IDA that were used as references for registers, RPCs, interrupts, synchronization, input, and graphical composition.
 
 </details>
-
-## Development status
-
-- **Hosts:** Linux and Windows x86-64. macOS and Android support is planned.
-- **Guest images:** Boot support targets HarmonyOS 5.1.0 (API 18) x86-64 and its partition layout. The ARM64 image is not bootable in Kurumi.
-- **Guest integration:** Camera, microphone, battery, motion sensors, and GPS are not implemented. Host-to-guest clipboard input is ASCII-only.
-- **Performance:** Hardware acceleration is recommended. The TCG fallback is slower.
 
 ## License
 
