@@ -19,6 +19,7 @@ Manage HarmonyOS NEXT devices from a desktop interface. Download system images, 
 - [About the project](#about-the-project)
 - [Teleport reverse engineering](#teleport-reverse-engineering)
 - [Development status](#development-status)
+- [License](#license)
 
 ## Install and open the manager
 
@@ -374,3 +375,19 @@ Kurumi is under active development. The following areas remain incomplete:
 - Android and macOS host support is planned but not available yet
 
 ![Logo](assets/wpp/wallpaperdefault.jpeg)
+
+## License
+
+HarmonyOS NEXT Kurumi was created by Keowu.
+
+The original Kurumi source code, including the desktop manager, installer scripts,
+Kurumi Browser source, and new Teleport Express implementation, is licensed under
+the [GNU General Public License, version 2 only](LICENSE), unless a file states
+otherwise. Keep the existing copyright and license notices in distributed copies
+and identify modified files and the dates of those changes as required by the GPL.
+
+QEMU and other third-party components retain their own licenses and notices.
+Modified upstream files in `qemu-overlay/replace/` retain their upstream notices.
+This license does not grant rights to redistribute HarmonyOS system images,
+third-party artwork or trademarks, or third-party material in the research
+databases. Redistribution of those materials is subject to their own terms.

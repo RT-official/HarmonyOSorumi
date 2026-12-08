@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) Keowu
+
 set -Eeuo pipefail
 
 fail() { printf '[X] %s\n' "$*" >&2; exit 1; }

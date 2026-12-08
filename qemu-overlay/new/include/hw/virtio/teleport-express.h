@@ -1,4 +1,7 @@
 /*
+ * SPDX-License-Identifier: GPL-2.0-only
+ * Copyright (C) Keowu
+ *
  * Declaração de compatibilidade do dispositivo teleport-express usado pelo
  * emulador Huawei do HarmonyOS NEXT.
  *

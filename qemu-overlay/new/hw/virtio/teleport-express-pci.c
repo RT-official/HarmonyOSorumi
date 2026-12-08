@@ -1,4 +1,7 @@
 /*
+ * SPDX-License-Identifier: GPL-2.0-only
+ * Copyright (C) Keowu
+ *
  * Wrapper virtio-pci de compatibilidade para o teleport-express do emulador
  * Huawei do HarmonyOS NEXT.
  *
