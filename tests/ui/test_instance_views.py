@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import queue
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -18,6 +20,8 @@ class InstanceOperationTests(unittest.TestCase):
         directory = self.enterContext(TemporaryDirectory())
         self.app = object.__new__(HarmonyEmulatorApp)
         self.app.store = GuiStore(Path(directory))
+        self.app.cloning_instance_id = None
+        self.app.events = queue.SimpleQueue()
         self.app._toast = Mock()
         self.app._close_modal = Mock()
         self.app._reload_data = Mock()
@@ -39,11 +43,33 @@ class InstanceOperationTests(unittest.TestCase):
         self.app._delete_instance(self.instance)
         self.assertEqual(self.app.store.instances(), [])
 
+    def test_clone_runs_in_background_and_rejects_a_second_request(self):
+        entered, release = Event(), Event()
+
+        def prepare(instance):
+            entered.set()
+            release.wait(5)
+            self.app.events.put(('clone-ready', (instance, None, 'Stopped test clone')))
+
+        with patch.object(self.app, '_prepare_instance_clone', side_effect=prepare) as worker:
+            self.app._clone_instance(self.instance)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.app._clone_instance(self.instance)
+                worker.assert_called_once_with(self.instance)
+                self.assertEqual(self.app.cloning_instance_id, self.instance.id)
+            finally:
+                release.set()
+            _, payload = self.app.events.get(timeout=5)
+        self.app._finish_instance_clone(*payload)
+        self.assertIsNone(self.app.cloning_instance_id)
+
 
 class InstanceViewTests(unittest.TestCase):
     def setUp(self):
         self.app = object.__new__(HarmonyEmulatorApp)
         self.app.dark = False
+        self.app.cloning_instance_id = None
         self.app.instances = [InstanceRecord('demo', 'Demo device', '/unused/device.json', version='5.1.0')]
         self.app.instance_filter = ''
         self.app.detail_instance_id = ''

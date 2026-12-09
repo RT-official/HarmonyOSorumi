@@ -108,7 +108,7 @@ def render(app: HarmonyEmulatorApp,) -> None:
 
             values = (
 
-                "Running" if active else "Stopped",
+                "Cloning" if app.cloning_instance_id == instance.id else "Running" if active else "Stopped",
                 instance.version,
                 instance.architecture,
                 instance.resolution,

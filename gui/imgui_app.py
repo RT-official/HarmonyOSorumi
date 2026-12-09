@@ -138,6 +138,7 @@ class HarmonyEmulatorApp:
         self.research_category = "Analysis"
         self.research_target = 0
         self.events: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
+        self.cloning_instance_id: str | None = None
         self.status_snapshot = RuntimeSnapshot(False)
         self.tool_status = {
 
@@ -739,6 +740,9 @@ class HarmonyEmulatorApp:
                 message = output or f"{label} completed"
                 self._toast(message, "success" if success else "error", 7.0)
 
+            elif event == "clone-ready":
+                self._finish_instance_clone(*payload)
+
             elif event == "download":
 
                 self._reload_data()
@@ -987,6 +991,10 @@ class HarmonyEmulatorApp:
 
     def _start_instance(self, instance: InstanceRecord,) -> None:
 
+        if self.cloning_instance_id == instance.id:
+            self._toast("Wait for cloning to finish before starting this instance", "warning")
+            return
+
         self._run_backend(
 
             f"Starting {instance.name}",
@@ -1009,11 +1017,26 @@ class HarmonyEmulatorApp:
 
     def _clone_instance(self, instance: InstanceRecord,) -> None:
 
+        if self.cloning_instance_id is not None:
+            self._toast("An instance is already being cloned", "warning")
+            return
+        if self._is_active(instance):
+            self._toast("Stop the instance before cloning it", "warning")
+            return
+        self.cloning_instance_id = instance.id
+        try:
+            threading.Thread(target=self._prepare_instance_clone, args=(instance,),
+                             name="instance-clone", daemon=True).start()
+        except RuntimeError as error:
+            self.cloning_instance_id = None
+            self._toast(f"Unable to start cloning: {error}", "error")
+            return
+        self._toast(f"Cloning {instance.name}...", "info")
+
+    def _prepare_instance_clone(self, instance: InstanceRecord) -> None:
         directory_created = None
         try:
 
-            if self._is_active(instance):
-                raise ValueError("Stop the instance before cloning it")
             source = Path(instance.config)
             images = load_device_images(source)
             directory = self.store.data_directory / "instances" / f"{instance.id}-copy"
@@ -1035,6 +1058,19 @@ class HarmonyEmulatorApp:
             config = directory / "device.json"
             images = clone_instance_disks(images, directory, self.backend.qemu_binary)
             write_device_config(config, images)
+        except Exception as error:
+            if directory_created is not None:
+                shutil.rmtree(directory_created, ignore_errors=True)
+            self.events.put(("clone-ready", (instance, None, str(error))))
+        else:
+            self.events.put(("clone-ready", (instance, config, "")))
+
+    def _finish_instance_clone(self, instance: InstanceRecord, config: Path | None, error: str) -> None:
+        self.cloning_instance_id = None
+        if config is None:
+            self._toast(f"Unable to clone instance: {error}", "error")
+            return
+        try:
             hdc_port = instance.hdc_port + 1 if instance.hdc_port < 65535 else instance.hdc_port
             clone = self.store.create_instance(
 
@@ -1050,16 +1086,14 @@ class HarmonyEmulatorApp:
                 hdc_port=hdc_port,
 
             )
-            directory_created = None
-            self._record_instance_activity("Instance cloned", clone)
-            self._reload_data()
-            self._toast(f"Created {clone.name}", "success")
-
         except (OSError, RuntimeError, ValueError) as error:
-
-            if directory_created is not None:
-                shutil.rmtree(directory_created, ignore_errors=True)
+            shutil.rmtree(config.parent, ignore_errors=True)
             self._toast(f"Unable to clone instance: {error}", "error")
+            return
+
+        self._record_instance_activity("Instance cloned", clone)
+        self._reload_data()
+        self._toast(f"Created {clone.name}", "success")
 
     def _record_instance_activity(self, title: str, record: InstanceRecord) -> None:
         try:
@@ -4605,6 +4639,9 @@ class HarmonyEmulatorApp:
         return widgets_view.right_x(width)
 
     def _delete_instance(self, instance: InstanceRecord) -> None:
+        if self.cloning_instance_id == instance.id:
+            self.modal_error = "Wait for cloning to finish before deleting this instance."
+            return
         try:
 
             config = Path(instance.config).expanduser().resolve()
