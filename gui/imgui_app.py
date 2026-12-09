@@ -4611,20 +4611,30 @@ class HarmonyEmulatorApp:
             instance_directory = config.parent
             managed_directory = (self.store.data_directory / "instances").resolve()
 
-            if instance_directory.is_relative_to(managed_directory):
-
-                shutil.rmtree(instance_directory)
-
             self.store.delete_instance(instance.id)
-            self.store.add_activity("info", "Instance deleted", instance.name, instance.id)
-            self._reload_data()
-            self.detail_instance_id = ""
-            self._toast("Instance and private disks deleted", "success")
-            self._close_modal()
-
         except OSError as error:
-
             self.modal_error = f"Unable to delete instance: {error}"
+            return
+
+        cleanup_error = None
+        if instance_directory != managed_directory and instance_directory.is_relative_to(managed_directory):
+            try:
+                shutil.rmtree(instance_directory)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                cleanup_error = error
+        try:
+            self.store.add_activity("info", "Instance deleted", instance.name, instance.id)
+        except OSError:
+            logging.getLogger(__name__).warning("Could not save instance deletion activity", exc_info=True)
+        self._reload_data()
+        self.detail_instance_id = ""
+        if cleanup_error:
+            self._toast(f"Instance removed, but disk cleanup failed: {cleanup_error}", "warning")
+        else:
+            self._toast("Instance deleted", "success")
+        self._close_modal()
 
     def _clear_activity(self) -> None:
         self.store.clear_activity()

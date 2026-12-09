@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -7,8 +9,35 @@ from unittest.mock import Mock, patch
 from imgui_bundle import imgui
 
 from gui.imgui_app import HarmonyEmulatorApp
-from gui.store import InstanceRecord
+from gui.store import GuiStore, InstanceRecord
 from gui.views import instances
+
+
+class InstanceOperationTests(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(TemporaryDirectory())
+        self.app = object.__new__(HarmonyEmulatorApp)
+        self.app.store = GuiStore(Path(directory))
+        self.app._toast = Mock()
+        self.app._close_modal = Mock()
+        self.app._reload_data = Mock()
+        self.app._is_active = Mock(return_value=False)
+        self.config = self.app.store.data_directory / 'instances/demo/device.json'
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text('{}')
+        self.instance = self.app.store.create_instance('Demo', self.config)
+
+    def test_delete_preserves_disks_if_registry_write_fails(self):
+        with patch.object(self.app.store, 'delete_instance', side_effect=OSError('registry unavailable')):
+            self.app._delete_instance(self.instance)
+        self.assertTrue(self.config.is_file())
+        self.assertEqual(self.app.store.instances(), [self.instance])
+
+    def test_delete_removes_record_if_managed_directory_is_already_missing(self):
+        self.config.unlink()
+        self.config.parent.rmdir()
+        self.app._delete_instance(self.instance)
+        self.assertEqual(self.app.store.instances(), [])
 
 
 class InstanceViewTests(unittest.TestCase):
