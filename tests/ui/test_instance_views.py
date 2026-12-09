@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import queue
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -63,6 +63,40 @@ class InstanceOperationTests(unittest.TestCase):
             _, payload = self.app.events.get(timeout=5)
         self.app._finish_instance_clone(*payload)
         self.assertIsNone(self.app.cloning_instance_id)
+
+    def test_last_run_update_does_not_overwrite_a_concurrent_instance(self):
+        store = self.app.store
+        saving, release, creating, created = Event(), Event(), Event(), Event()
+        save = store.save_instances
+
+        def hold_last_run(records):
+            if len(records) == 1:
+                saving.set()
+                release.wait(5)
+            save(records)
+
+        def create():
+            creating.set()
+            store.create_instance('Second', self.config)
+            created.set()
+
+        with patch.object(store, 'save_instances', side_effect=hold_last_run):
+            starter = Thread(target=store.mark_started, args=(self.instance.id,))
+            creator = Thread(target=create)
+            starter.start()
+            try:
+                self.assertTrue(saving.wait(5))
+                creator.start()
+                self.assertTrue(creating.wait(5))
+                self.assertFalse(created.wait(0.1))
+            finally:
+                release.set()
+                starter.join(5)
+                if creator.ident is not None:
+                    creator.join(5)
+        first, second = store.instances()
+        self.assertTrue(first.last_run)
+        self.assertEqual(second.name, 'Second')
 
 
 class InstanceViewTests(unittest.TestCase):

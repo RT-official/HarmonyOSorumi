@@ -256,78 +256,82 @@ class GuiStore:
 
     def upsert_instance(self, record: InstanceRecord,) -> InstanceRecord:
 
-        records = self.instances()
+        with self._records_lock:
+            records = self.instances()
 
-        for index, current in enumerate(records):
+            for index, current in enumerate(records):
 
-            if current.id != record.id:
+                if current.id != record.id:
 
-                continue
+                    continue
 
-            records[index] = record
-
-            break
-
-        else:
-
-            if not record.created_at:
-
-                record.created_at = current_time()
-
-            records.append(record)
-
-        self.save_instances(records)
-
-        return record
-
-    def create_instance(self, name: str, config: Path, **metadata: Any,) -> InstanceRecord:
-
-        base_identifier = instance_identifier(name)
-        identifiers = {record.id for record in self.instances()}
-        identifier = base_identifier
-        suffix = 2
-
-        while identifier in identifiers:
-
-            identifier = f"{base_identifier}-{suffix}"
-            suffix += 1
-
-        record = InstanceRecord(
-
-            id=identifier,
-            name=name.strip() or "HarmonyOS Device",
-            config=str(config.expanduser().resolve()),
-            created_at=current_time(),
-            **metadata,
-
-        )
-
-        return self.upsert_instance(record)
-
-    def delete_instance(self, identifier: str,) -> InstanceRecord | None:
-
-        records = self.instances()
-        removed = next((record for record in records if record.id == identifier), None)
-
-        if removed is not None:
-
-            self.save_instances([record for record in records if record.id != identifier])
-
-        return removed
-
-    def mark_started(self, identifier: str,) -> None:
-
-        records = self.instances()
-
-        for record in records:
-
-            if record.id == identifier:
-
-                record.last_run = current_time()
+                records[index] = record
 
                 break
 
-        self.save_instances(records)
+            else:
+
+                if not record.created_at:
+
+                    record.created_at = current_time()
+
+                records.append(record)
+
+            self.save_instances(records)
+
+            return record
+
+    def create_instance(self, name: str, config: Path, **metadata: Any,) -> InstanceRecord:
+
+        with self._records_lock:
+            base_identifier = instance_identifier(name)
+            identifiers = {record.id for record in self.instances()}
+            identifier = base_identifier
+            suffix = 2
+
+            while identifier in identifiers:
+
+                identifier = f"{base_identifier}-{suffix}"
+                suffix += 1
+
+            record = InstanceRecord(
+
+                id=identifier,
+                name=name.strip() or "HarmonyOS Device",
+                config=str(config.expanduser().resolve()),
+                created_at=current_time(),
+                **metadata,
+
+            )
+
+            return self.upsert_instance(record)
+
+    def delete_instance(self, identifier: str,) -> InstanceRecord | None:
+
+        with self._records_lock:
+            records = self.instances()
+            removed = next((record for record in records if record.id == identifier), None)
+
+            if removed is not None:
+
+                self.save_instances([record for record in records if record.id != identifier])
+
+            return removed
+
+    def mark_started(self, identifier: str,) -> None:
+
+        with self._records_lock:
+            records = self.instances()
+
+            for record in records:
+
+                if record.id == identifier:
+
+                    record.last_run = current_time()
+
+                    break
+
+            self.save_instances(records)
 
     def activities(self, limit: int | None = None,) -> list[ActivityRecord]:
 
