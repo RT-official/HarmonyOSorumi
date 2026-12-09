@@ -22,6 +22,7 @@ class InstanceOperationTests(unittest.TestCase):
         self.app = object.__new__(HarmonyEmulatorApp)
         self.app.store = GuiStore(Path(directory))
         self.app.cloning_instance_id = None
+        self.app.clone_worker = None
         self.app.events = queue.SimpleQueue()
         self.app._toast = Mock()
         self.app._close_modal = Mock()
@@ -120,6 +121,18 @@ class InstanceOperationTests(unittest.TestCase):
         self.assertEqual(event, 'clone-ready')
         self.assertIsNotNone(config, error)
         self.assertFalse(backend.device_busy)
+
+    def test_exit_registers_pending_clone(self):
+        clone_config = self.config.parent.with_name('demo-copy') / 'device.json'
+        clone_config.parent.mkdir()
+        clone_config.write_text('{}')
+        self.app.clone_worker = Thread(
+            target=lambda: self.app.events.put(('clone-ready', (self.instance, clone_config, '')))
+        )
+        self.app.clone_worker.start()
+        self.app._finish_clone_before_exit()
+        self.assertIsNone(self.app.clone_worker)
+        self.assertIn(str(clone_config), [record.config for record in self.app.store.instances()])
 
 
 class InstanceViewTests(unittest.TestCase):

@@ -139,6 +139,7 @@ class HarmonyEmulatorApp:
         self.research_target = 0
         self.events: queue.SimpleQueue[tuple[str, Any]] = queue.SimpleQueue()
         self.cloning_instance_id: str | None = None
+        self.clone_worker: threading.Thread | None = None
         self.status_snapshot = RuntimeSnapshot(False)
         self.tool_status = {
 
@@ -457,6 +458,7 @@ class HarmonyEmulatorApp:
             self.mcp.stop()
         except RuntimeError:
             pass
+        self._finish_clone_before_exit()
         self.backend.shutdown()
         self.events = queue.SimpleQueue()
 
@@ -1025,9 +1027,11 @@ class HarmonyEmulatorApp:
             return
         self.cloning_instance_id = instance.id
         try:
-            threading.Thread(target=self._prepare_instance_clone, args=(instance,),
-                             name="instance-clone", daemon=True).start()
+            self.clone_worker = threading.Thread(target=self._prepare_instance_clone, args=(instance,),
+                                                 name="instance-clone", daemon=True)
+            self.clone_worker.start()
         except RuntimeError as error:
+            self.clone_worker = None
             self.cloning_instance_id = None
             self._toast(f"Unable to start cloning: {error}", "error")
             return
@@ -1069,7 +1073,21 @@ class HarmonyEmulatorApp:
         else:
             self.events.put(("clone-ready", (instance, config, "")))
 
+    def _finish_clone_before_exit(self) -> None:
+        if self.clone_worker is None:
+            return
+        self.clone_worker.join()
+        while True:
+            try:
+                event, payload = self.events.get_nowait()
+            except queue.Empty:
+                return
+            if event == "clone-ready":
+                self._finish_instance_clone(*payload)
+                return
+
     def _finish_instance_clone(self, instance: InstanceRecord, config: Path | None, error: str) -> None:
+        self.clone_worker = None
         self.cloning_instance_id = None
         if config is None:
             self._toast(f"Unable to clone instance: {error}", "error")
