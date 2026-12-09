@@ -599,6 +599,10 @@ class ImageDownloadTests(unittest.TestCase):
         self.assertNotIn(record.id, self.downloader.transfers)
         self.assertTrue(Path(record.destination).is_dir())
         self.assertEqual(len(self.store.images()), 1)
+        self.assertEqual(GuiStore(self.root).downloads()[0].status, 'Complete')
+        self.downloader.remove(record.id)
+        self.assertEqual(self.store.downloads(), [])
+        self.assertTrue(Path(record.destination).is_dir())
 
     def test_invalid_cache_is_not_credited_toward_free_space(self):
         cache = self.root / 'downloads/.sample-image-parts'

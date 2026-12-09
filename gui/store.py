@@ -365,7 +365,18 @@ class GuiStore:
 
     def downloads(self,) -> list[DownloadRecord]:
 
-        return self._records(self._read(self.downloads_path, []), DownloadRecord)
+        records = self._records(self._read(self.downloads_path, []), DownloadRecord)
+        if any(record.status in {"Preparing", "Extracting", "Paused"} for record in records):
+            installed = {(image.id, image.directory) for image in self.images()}
+            for record in records:
+                if (record.status in {"Preparing", "Extracting", "Paused"}
+                        and (record.catalog_id, record.destination) in installed):
+                    record.status = "Complete"
+                    record.progress = 1.0
+                    record.downloaded = record.total
+                    record.speed = 0.0
+                    record.error = ""
+        return records
 
     def images(self,) -> list[ImageRecord]:
 
