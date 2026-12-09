@@ -1037,27 +1037,31 @@ class HarmonyEmulatorApp:
         directory_created = None
         try:
 
-            source = Path(instance.config)
-            images = load_device_images(source)
-            directory = self.store.data_directory / "instances" / f"{instance.id}-copy"
-            suffix = 2
+            with self.backend.device_access():
+                runtime = self.backend.runtime_snapshot()
+                if runtime.running and Path(runtime.config).resolve() == Path(instance.config).resolve():
+                    raise ValueError("Stop the instance before cloning it")
+                source = Path(instance.config)
+                images = load_device_images(source)
+                directory = self.store.data_directory / "instances" / f"{instance.id}-copy"
+                suffix = 2
 
-            while directory.exists():
+                while directory.exists():
 
-                directory = (
+                    directory = (
 
-                    self.store.data_directory
-                    / "instances"
-                    / f"{instance.id}-copy-{suffix}"
+                        self.store.data_directory
+                        / "instances"
+                        / f"{instance.id}-copy-{suffix}"
 
-                )
-                suffix += 1
+                    )
+                    suffix += 1
 
-            directory.mkdir(parents=True)
-            directory_created = directory
-            config = directory / "device.json"
-            images = clone_instance_disks(images, directory, self.backend.qemu_binary)
-            write_device_config(config, images)
+                directory.mkdir(parents=True)
+                directory_created = directory
+                config = directory / "device.json"
+                images = clone_instance_disks(images, directory, self.backend.qemu_binary)
+                write_device_config(config, images)
         except Exception as error:
             if directory_created is not None:
                 shutil.rmtree(directory_created, ignore_errors=True)

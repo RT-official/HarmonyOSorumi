@@ -3,13 +3,14 @@ from __future__ import annotations
 from pathlib import Path
 import queue
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from imgui_bundle import imgui
 
+from gui.backend import EmulatorBackend
 from gui.imgui_app import HarmonyEmulatorApp
 from gui.store import GuiStore, InstanceRecord
 from gui.views import instances
@@ -97,6 +98,28 @@ class InstanceOperationTests(unittest.TestCase):
         first, second = store.instances()
         self.assertTrue(first.last_run)
         self.assertEqual(second.name, 'Second')
+
+    def test_clone_uses_same_lock_as_backend_start(self):
+        backend = object.__new__(EmulatorBackend)
+        backend._device_lock = Lock()
+        backend.runtime_snapshot = Mock(return_value=SimpleNamespace(running=False))
+        backend.paths = SimpleNamespace(qemu_binary=Path('/unused/qemu'))
+        self.app.backend = backend
+
+        def convert(images, directory, binary):
+            with self.assertRaisesRegex(RuntimeError, 'Another device operation'):
+                backend.start(self.instance, Mock())
+            return images
+
+        with patch('gui.imgui_app.load_device_images'), patch('gui.imgui_app.write_device_config'), patch(
+            'gui.imgui_app.clone_instance_disks', side_effect=convert
+        ) as clone:
+            self.app._prepare_instance_clone(self.instance)
+        clone.assert_called_once()
+        event, (_, config, error) = self.app.events.get_nowait()
+        self.assertEqual(event, 'clone-ready')
+        self.assertIsNotNone(config, error)
+        self.assertFalse(backend.device_busy)
 
 
 class InstanceViewTests(unittest.TestCase):
