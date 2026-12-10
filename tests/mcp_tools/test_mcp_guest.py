@@ -294,7 +294,8 @@ class GuestTests(unittest.TestCase):
         completed = self.backend.run_cli.call_args.args[1]
         with patch.object(self.store, 'mark_started', side_effect=OSError('disk full')):
             completed(True, 'started')
-        self.assertFalse(callback.call_args.args[0])
+        self.assertTrue(callback.call_args.args[0])
+        self.assertIn('disk full', callback.call_args.args[1])
         with self.backend.device_access():
             pass
 

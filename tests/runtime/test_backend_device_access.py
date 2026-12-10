@@ -46,6 +46,16 @@ class DeviceAccessTests(unittest.TestCase):
         callback.assert_called_once_with(False, 'boot failed')
         self.assertFalse(self.backend.device_busy)
 
+    def test_start_continues_when_activity_history_cannot_be_written(self):
+        callback = Mock()
+        with patch.object(self.store, 'add_activity', side_effect=OSError('history unavailable')):
+            self.backend.start(self.instance, callback)
+            self.backend.run_cli.call_args.args[1](True, 'started')
+        success, output = callback.call_args.args
+        self.assertTrue(success)
+        self.assertIn('history unavailable', output)
+        self.assertFalse(self.backend.device_busy)
+
     def test_start_rejects_an_already_running_device(self):
         self.runtime = self.active_runtime()
         with self.assertRaisesRegex(RuntimeError, 'already running'):
@@ -97,8 +107,8 @@ class DeviceAccessTests(unittest.TestCase):
         completed = self.backend.run_cli.call_args.args[1]
         with patch.object(self.store, 'mark_started', side_effect=OSError('disk full')):
             completed(True, 'started')
-        self.assertFalse(callback.call_args.args[0])
-        self.assertIn('inspect runtime status', callback.call_args.args[1])
+        self.assertTrue(callback.call_args.args[0])
+        self.assertIn('disk full', callback.call_args.args[1])
         self.assertFalse(self.backend.device_busy)
 
     def test_duplicate_callback_cannot_release_a_new_operation(self):

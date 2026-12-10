@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import subprocess
@@ -355,14 +356,10 @@ class EmulatorBackend:
         if self.runtime_snapshot().running:
             raise RuntimeError('An instance is already running')
 
-        self.store.add_activity(
-
-            "info",
-            "Instance start requested",
-            instance.name,
-            instance.id,
-
-        )
+        try:
+            self.store.add_activity("info", "Instance start requested", instance.name, instance.id)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning("Could not save instance start request", exc_info=True)
 
         def completed(success: bool, output: str,) -> None:
 
@@ -373,7 +370,7 @@ class EmulatorBackend:
                 else:
                     self.store.add_activity('error', 'Instance failed to start', output, instance.id)
             except (OSError, ValueError) as error:
-                callback(False, f'Unable to update instance records: {error}; inspect runtime status')
+                callback(success, f'{output}\n[!] Unable to update instance records: {error}'.strip())
             else:
                 callback(success, output)
 
