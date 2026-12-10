@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -242,7 +243,7 @@ def bootstrap_process_is_running(state: RuntimeState,) -> bool:
 def load_active_runtime_state(paths: ProjectPaths) -> RuntimeState | None:
     """
     Retorna somente estados cujo PID ainda pertence ao QEMU do projeto.
-    Um estado válido, porém antigo, é removido para liberar o próximo boot.
+    A leitura nao remove estado: outro processo pode estar publicando um boot.
     """
 
     state = load_runtime_state(paths.state_file)
@@ -255,9 +256,32 @@ def load_active_runtime_state(paths: ProjectPaths) -> RuntimeState | None:
 
         return state
 
-    paths.state_file.unlink(missing_ok=True)
-
     return None
+
+
+@contextmanager
+def runtime_transition(paths: ProjectPaths):
+    """Serialize CLI lifecycle changes for the same runtime directory."""
+    lock_path = paths.state_file.with_name("runtime.lock")
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = lock_path.open("a+b")
+    except OSError as error:
+        raise RuntimePreparationError(f"[X] unable to open runtime lock: {error}") from error
+    with lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise RuntimePreparationError(f"[X] unable to acquire runtime lock; another operation may be in progress: {error}") from error
+        yield
 
 
 def require_qemu_binary(paths: ProjectPaths) -> Path:
@@ -459,26 +483,18 @@ def wait_for_bootstrap_process(paths: ProjectPaths, state: RuntimeState, timeout
 
         raise RuntimePreparationError(f"[X] bootstrap process {bootstrap_pid} did not exit in {timeout:g} seconds")
 
-    updated = replace(state, bootstrap_pid=None)
-    current = load_runtime_state(paths.state_file)
-
-    if (
-
-        current is not None
-        and current.pid == state.pid
-        and current.bootstrap_pid == bootstrap_pid
-
-    ):
-
+    with runtime_transition(paths):
+        current = load_active_runtime_state(paths)
+        if current is None or current.pid != state.pid:
+            raise RuntimePreparationError("[X] HarmonyOS runtime changed while waiting for bootstrap")
+        if current.bootstrap_pid != bootstrap_pid:
+            return current
+        updated = replace(current, bootstrap_pid=None)
         try:
-
             save_runtime_state(paths.state_file, updated)
-
         except OSError as error:
-
             raise RuntimePreparationError(f"[X] unable to clear the HarmonyOS bootstrap state: {error}") from error
-
-    return updated
+        return updated
 
 
 def start_device_toolbar(paths: ProjectPaths, state: RuntimeState) -> None:

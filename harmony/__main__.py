@@ -31,6 +31,7 @@ from harmony.runtime import (
     bootstrap_process_is_running,
     load_active_runtime_state,
     require_hdc_binary,
+    runtime_transition,
     start_bootstrap_process,
     start_qemu,
     stop_qemu,
@@ -47,55 +48,56 @@ def command_start(arguments: argparse.Namespace) -> int:
 
     try:
 
-        requirements = check_runtime_requirements(paths, arguments.config, arguments.hdc_port)
-        options = requirements.options
+        with runtime_transition(paths):
+            requirements = check_runtime_requirements(paths, arguments.config, arguments.hdc_port)
+            options = requirements.options
 
-        if arguments.accelerator != "auto":
+            if arguments.accelerator != "auto":
 
-            cpu = "host" if arguments.accelerator == "kvm" else "qemu64" if arguments.accelerator == "whpx" else "max"
-            options = replace(options, accelerator=arguments.accelerator, cpu=cpu)
+                cpu = "host" if arguments.accelerator == "kvm" else "qemu64" if arguments.accelerator == "whpx" else "max"
+                options = replace(options, accelerator=arguments.accelerator, cpu=cpu)
 
-        if arguments.cpus is not None:
+            if arguments.cpus is not None:
 
-            if not 1 <= arguments.cpus <= 64:
+                if not 1 <= arguments.cpus <= 64:
 
-                raise ValueError("[X] virtual CPUs must be between 1 and 64")
+                    raise ValueError("[X] virtual CPUs must be between 1 and 64")
 
-            options = replace(options, cpus=arguments.cpus)
+                options = replace(options, cpus=arguments.cpus)
 
-        if arguments.memory_mib is not None:
+            if arguments.memory_mib is not None:
 
-            if arguments.memory_mib < 512:
+                if arguments.memory_mib < 512:
 
-                raise ValueError("[X] memory must be at least 512 MiB")
+                    raise ValueError("[X] memory must be at least 512 MiB")
 
-            options = replace(options, memory_mib=arguments.memory_mib)
+                options = replace(options, memory_mib=arguments.memory_mib)
 
-        state = start_qemu(
+            state = start_qemu(
 
-            paths,
-            arguments.config,
-            requirements.images,
-            options,
-            requirements.hdc_port,
+                paths,
+                arguments.config,
+                requirements.images,
+                options,
+                requirements.hdc_port,
 
-        )
-
-        try:
-
-            state = start_bootstrap_process(paths, state)
-
-        except RuntimePreparationError:
+            )
 
             try:
 
-                stop_qemu(paths)
+                state = start_bootstrap_process(paths, state)
 
-            except (RuntimePreparationError, RuntimeStateError):
+            except RuntimePreparationError:
 
-                pass
+                try:
 
-            raise
+                    stop_qemu(paths)
+
+                except (RuntimePreparationError, RuntimeStateError):
+
+                    pass
+
+                raise
 
     except (
     
@@ -168,7 +170,8 @@ def command_stop(arguments: argparse.Namespace) -> int:
 
     try:
 
-        state = stop_qemu(paths)
+        with runtime_transition(paths):
+            state = stop_qemu(paths)
 
     except (RuntimePreparationError, RuntimeStateError) as error:
 
