@@ -56,6 +56,21 @@ class DeviceAccessTests(unittest.TestCase):
         self.assertIn('history unavailable', output)
         self.assertFalse(self.backend.device_busy)
 
+    def test_stop_continues_after_capture_cleanup_fails(self):
+        callback = Mock()
+        with patch.object(self.backend, 'stop_network_capture', side_effect=RuntimeError('QMP unavailable')), patch.object(
+            self.backend, 'stop_syscall_trace'
+        ) as stop_trace:
+            self.backend.stop(callback)
+        stop_trace.assert_called_once_with()
+        arguments, complete = self.backend.run_cli.call_args.args
+        self.assertEqual(arguments, ['stop'])
+        complete(True, 'stopped')
+        success, output = callback.call_args.args
+        self.assertTrue(success)
+        self.assertIn('QMP unavailable', output)
+        self.assertFalse(self.backend.device_busy)
+
     def test_start_rejects_an_already_running_device(self):
         self.runtime = self.active_runtime()
         with self.assertRaisesRegex(RuntimeError, 'already running'):

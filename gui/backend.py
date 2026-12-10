@@ -404,23 +404,21 @@ class EmulatorBackend:
         self._arkui_inspector = None
         self._crash_analyzer = None
         self._filesystem = None
-        self.stop_harmony_logs()
-        self.stop_http_proxy()
         self._memory_inspector = None
-        self.stop_network_capture()
-        self._network_monitor = None
         self._process_explorer = None
         self._qemu_devices = None
         self._system_properties = None
-        self.stop_input_recording()
-
-        try:
-            self.stop_screen_recording()
-        except RuntimeError:
-            pass
-
-        self.stop_kernel_events()
-        self.stop_syscall_trace()
+        cleanup_errors = []
+        for method in (
+            "stop_harmony_logs", "stop_http_proxy", "stop_network_capture",
+            "stop_input_recording", "stop_screen_recording", "stop_kernel_events",
+            "stop_syscall_trace",
+        ):
+            try:
+                getattr(self, method)()
+            except Exception as error:
+                cleanup_errors.append(f"{method}: {error}")
+        self._network_monitor = None
 
         def completed(success: bool, output: str,) -> None:
 
@@ -428,9 +426,8 @@ class EmulatorBackend:
                 self.store.add_activity('success' if success else 'error',
                                         'Instance stopped' if success else 'Stop failed', output)
             except (OSError, ValueError) as error:
-                callback(False, f'Unable to update activity records: {error}; inspect runtime status')
-            else:
-                callback(success, output)
+                cleanup_errors.append(f"Unable to update activity records: {error}")
+            callback(success, "\n".join([output, *(f"[!] {error}" for error in cleanup_errors)]).strip())
 
         self.run_cli(["stop"], completed, timeout=120.0)
 
