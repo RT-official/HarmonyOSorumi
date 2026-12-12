@@ -86,6 +86,34 @@ static struct sdl2_console *get_scon_from_window(uint32_t window_id) {
     return NULL;
 }
 
+void sdl2_set_window_icon(SDL_Window *window)
+{
+    const char *path = g_getenv("KURUMI_WINDOW_ICON");
+    SDL_Surface *icon = path ? SDL_LoadBMP(path) : NULL;
+
+    if (!icon) {
+        g_autofree char *fallback = NULL;
+
+#ifdef CONFIG_SDL_IMAGE
+        fallback = get_relocated_path(CONFIG_QEMU_ICONDIR
+                                      "/hicolor/128x128/apps/qemu.png");
+        icon = IMG_Load(fallback);
+#else
+        fallback = get_relocated_path(CONFIG_QEMU_ICONDIR
+                                      "/hicolor/32x32/apps/qemu.bmp");
+        icon = SDL_LoadBMP(fallback);
+        if (icon) {
+            SDL_SetColorKey(icon, SDL_TRUE,
+                            SDL_MapRGB(icon->format, 255, 255, 255));
+        }
+#endif
+    }
+    if (icon) {
+        SDL_SetWindowIcon(window, icon);
+        SDL_FreeSurface(icon);
+    }
+}
+
 void sdl2_window_create(struct sdl2_console *scon) {
 
     int flags = 0;
@@ -127,6 +155,9 @@ void sdl2_window_create(struct sdl2_console *scon) {
 #endif
 
     scon->real_window = SDL_CreateWindow("", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, surface_width(scon->surface), surface_height(scon->surface), flags);
+    if (scon->real_window) {
+        sdl2_set_window_icon(scon->real_window);
+    }
     if (scon->opengl) {
     
         const char *driver = "opengl";
@@ -1161,8 +1192,6 @@ static void sdl2_display_init(DisplayState *ds, DisplayOptions *o) {
     uint8_t data = 0;
     int i;
     SDL_SysWMinfo info;
-    SDL_Surface *icon = NULL;
-    char *dir;
 
     assert(o->type == DISPLAY_TYPE_SDL);
 
@@ -1273,27 +1302,6 @@ static void sdl2_display_init(DisplayState *ds, DisplayOptions *o) {
 #endif
         }
 #endif
-    }
-
-#ifdef CONFIG_SDL_IMAGE
-    dir = get_relocated_path(CONFIG_QEMU_ICONDIR "/hicolor/128x128/apps/qemu.png");
-    icon = IMG_Load(dir);
-#else
-    /* Load a 32x32x4 image. White pixels are transparent. */
-    dir = get_relocated_path(CONFIG_QEMU_ICONDIR "/hicolor/32x32/apps/qemu.bmp");
-    icon = SDL_LoadBMP(dir);
-    if (icon) {
-    
-        uint32_t colorkey = SDL_MapRGB(icon->format, 255, 255, 255);
-        SDL_SetColorKey(icon, SDL_TRUE, colorkey);
-    
-    }
-#endif
-    g_free(dir);
-    if (icon) {
-    
-        SDL_SetWindowIcon(sdl2_console[0].real_window, icon);
-    
     }
 
     mouse_mode_notifier.notify = sdl_mouse_mode_change;

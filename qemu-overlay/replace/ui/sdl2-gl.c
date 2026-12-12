@@ -864,6 +864,8 @@ static bool sdl2_linux_preview_show( SDL_Window *source_window, int width, int h
         return false;
     }
 
+    sdl2_set_window_icon(preview->window);
+
     /* O renderer software evita compartilhar estado com o contexto do guest. */
     preview->renderer = SDL_CreateRenderer(preview->window, -1, SDL_RENDERER_SOFTWARE);
 

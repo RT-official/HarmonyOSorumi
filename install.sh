@@ -203,21 +203,22 @@ PY
     } > "$publication/launcher"
     chmod 755 "$publication/launcher"
     ln -s "$prefix/launcher" "$publication/kurumi"
-    python3 - "$bin/kurumi" "$publication/kurumi.desktop" <<'PY'
-import os
+    python3 - "$bin/kurumi" "$publication/kurumi.desktop" "$prefix/current/gui/assets/harmony-emulator.png" <<'PY'
 from pathlib import Path
 import sys
 
-command = sys.argv[1]
-if "\n" in command or "\r" in command:
-    raise SystemExit("Launcher path must not contain line breaks")
+command, desktop, icon = sys.argv[1:]
+if any("\n" in path or "\r" in path for path in (command, icon)):
+    raise SystemExit("Desktop entry paths must not contain line breaks")
 # Exec argument quoting is decoded after Desktop Entry string escaping.
 argument = ''.join('\\' + character if character in '\\"`$' else character for character in command)
 escaped = ('"' + argument + '"').replace('\\', '\\\\').replace('%', '%%')
-destination = Path(sys.argv[2])
+icon = icon.replace('\\', '\\\\')
+destination = Path(desktop)
 destination.write_text(
     '[Desktop Entry]\nType=Application\nName=HarmonyOS Emulator Manager - Kurumi\n'
-    f'Exec=/bin/bash -- {escaped}\nIcon=computer\nTerminal=false\nCategories=Development;\n',
+    f'Exec=/bin/bash -- {escaped}\nIcon={icon}\nStartupWMClass=kurumi\n'
+    'Terminal=false\nCategories=Development;\n',
     encoding="utf-8",
 )
 PY

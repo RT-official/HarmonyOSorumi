@@ -397,13 +397,18 @@ def windows_qemu_environment(environment: dict[str, str]) -> dict[str, str]:
 def build_qemu_environment() -> dict[str, str]:
 
     environment = os.environ.copy()
+    root = Path(__file__).resolve().parents[1]
     environment["TELEPORT_BOOT_SPLASH"] = str(
-        Path(__file__).resolve().parents[1] / "assets" / "boot" / "splash.bmp"
+        root / "assets" / "boot" / "splash.bmp"
     )
+    environment["KURUMI_WINDOW_ICON"] = str(root / "gui" / "assets" / "harmony-emulator.bmp")
 
     if os.name == "nt":
 
         return windows_qemu_environment(environment)
+
+    environment["SDL_VIDEO_X11_WMCLASS"] = "kurumi"
+    environment["SDL_VIDEO_WAYLAND_WMCLASS"] = "kurumi"
 
     # O preview SDL do overlay executa o gesto de desbloqueio no Linux quando
     # esta variável está presente. No Windows, o gesto usa a janela nativa.
