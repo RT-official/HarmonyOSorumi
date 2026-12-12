@@ -14,7 +14,10 @@ from pathlib import Path
 
 
 HDC_TAG = "OpenHarmony-v5.1.0-Release"
-HDC_COMMIT = "be2e6579c418dc500ca30eec069b6e5327034b99"
+HDC_COMMITS = (
+    "4ee578e13fdeec038ff0c98931468db5c506f241",  # GitHub mirror
+    "be2e6579c418dc500ca30eec069b6e5327034b99",  # Gitee
+)
 
 ROOT = Path(__file__).resolve().parent
 WORK_ROOT = ROOT / "work"
@@ -38,32 +41,32 @@ REPOSITORIES = {
 
     "developtools/hdc": (
 
-        "https://gitee.com/openharmony/developtools_hdc.git",
         "https://github.com/openharmony/developtools_hdc.git",
+        "https://gitee.com/openharmony/developtools_hdc.git",
 
     ),
     "third_party/libuv": (
 
-        "https://gitee.com/openharmony/third_party_libuv.git",
         "https://github.com/openharmony/third_party_libuv.git",
+        "https://gitee.com/openharmony/third_party_libuv.git",
 
     ),
     "third_party/openssl": (
 
-        "https://gitee.com/openharmony/third_party_openssl.git",
         "https://github.com/openharmony/third_party_openssl.git",
+        "https://gitee.com/openharmony/third_party_openssl.git",
 
     ),
     "third_party/bounds_checking_function": (
 
-        "https://gitee.com/openharmony/third_party_bounds_checking_function.git",
         "https://github.com/openharmony/third_party_bounds_checking_function.git",
+        "https://gitee.com/openharmony/third_party_bounds_checking_function.git",
 
     ),
     "third_party/lz4": (
 
-        "https://gitee.com/openharmony/third_party_lz4.git",
         "https://github.com/openharmony/third_party_lz4.git",
+        "https://gitee.com/openharmony/third_party_lz4.git",
 
     ),
 
@@ -74,13 +77,18 @@ class HdcBuildError(RuntimeError):
     """Indica que os fontes oficiais não puderam ser preparados."""
 
 
-def run(command: list[str], cwd: Path | None = None) -> None:
+def run(command: list[str], cwd: Path | None = None, *, env: dict[str, str] | None = None) -> None:
 
     jobs = os.environ.get("KURUMI_BUILD_JOBS")
     if jobs is not None and (not jobs.isascii() or not jobs.isdigit() or int(jobs) < 1):
         raise HdcBuildError("KURUMI_BUILD_JOBS must be a positive integer")
     print("+", subprocess.list2cmdline(command), flush=True)
-    subprocess.run(command, cwd=cwd, check=True)
+    subprocess.run(command, cwd=cwd, check=True, env=env)
+
+
+def run_public_git(arguments: list[str], cwd: Path | None = None) -> None:
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_ASKPASS="", SSH_ASKPASS="")
+    run(["git", "-c", "credential.helper=", "-c", "core.askPass=", *arguments], cwd=cwd, env=env)
 
 
 def output(command: list[str], cwd: Path | None = None) -> str:
@@ -114,7 +122,7 @@ def clone_repository(relative: str, urls: tuple[str, str], force: bool) -> None:
 
         if force:
 
-            run(["git", "fetch", "--tags", "origin"], cwd=destination)
+            run_public_git(["fetch", "--tags", "origin"], cwd=destination)
 
         run(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "checkout", "--detach", HDC_TAG], cwd=destination)
 
@@ -127,11 +135,10 @@ def clone_repository(relative: str, urls: tuple[str, str], force: bool) -> None:
 
         try:
 
-            run(
+            run_public_git(
 
                 [
 
-                    "git",
                     "-c", "core.autocrlf=false", "-c", "core.eol=lf",
                     "clone",
                     "--depth",
@@ -166,9 +173,9 @@ def prepare_sources(force: bool = False) -> None:
     hdc = SOURCE_ROOT / "developtools" / "hdc"
     revision = output(["git", "rev-parse", "HEAD"], cwd=hdc)
 
-    if revision != HDC_COMMIT:
+    if revision not in HDC_COMMITS:
 
-        raise HdcBuildError(f"unexpected HDC revision {revision}; expected {HDC_COMMIT}")
+        raise HdcBuildError(f"unexpected HDC revision {revision}; expected one of {', '.join(HDC_COMMITS)}")
 
     print(f"[OK] Official HDC source prepared at {hdc}")
 

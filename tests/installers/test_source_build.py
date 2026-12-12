@@ -24,6 +24,38 @@ def load_builder(name: str, relative: str):
 
 
 class BuildTests(unittest.TestCase):
+    def test_hdc_clone_uses_public_mirrors_without_prompting(self):
+        builder = load_builder('kurumi_public_hdc', 'hdc/build.py')
+        relative = 'developtools/hdc'
+        urls = builder.REPOSITORIES[relative]
+        failed = subprocess.CalledProcessError(128, ['git', 'clone'])
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            builder, 'SOURCE_ROOT', Path(directory)
+        ), patch.dict(os.environ, {'GIT_TERMINAL_PROMPT': '1', 'GIT_ASKPASS': 'ask-user'}), patch.object(
+            builder.subprocess, 'run', side_effect=[failed, None]
+        ) as run:
+            builder.clone_repository(relative, urls, False)
+
+        self.assertEqual(run.call_count, 2)
+        for call, host in zip(run.call_args_list, ('github.com', 'gitee.com')):
+            self.assertIn(f'https://{host}/openharmony/developtools_hdc.git', call.args[0])
+            self.assertIn('credential.helper=', call.args[0])
+            self.assertEqual(call.kwargs['env']['GIT_TERMINAL_PROMPT'], '0')
+            self.assertEqual(call.kwargs['env']['GIT_ASKPASS'], '')
+            self.assertEqual(call.kwargs['env']['SSH_ASKPASS'], '')
+
+    def test_hdc_accepts_only_pinned_release_revisions(self):
+        builder = load_builder('kurumi_pinned_hdc', 'hdc/build.py')
+        with patch.object(builder, 'require_program'), patch.object(builder, 'clone_repository'), patch.object(
+            builder, 'output'
+        ) as revision:
+            for commit in builder.HDC_COMMITS:
+                revision.return_value = commit
+                builder.prepare_sources()
+            revision.return_value = '0' * 40
+            with self.assertRaisesRegex(builder.HdcBuildError, 'unexpected HDC revision'):
+                builder.prepare_sources()
+
     def test_qemu_and_hdc_checkouts_keep_lf_under_user_autocrlf(self):
         qemu = load_builder('kurumi_lf_qemu', 'scripts/prepare_qemu_worktree.py')
         hdc = load_builder('kurumi_lf_hdc', 'hdc/build.py')
