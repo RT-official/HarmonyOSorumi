@@ -159,8 +159,8 @@ class InstallerTests(unittest.TestCase):
                 "git": (
                     "#!/usr/bin/python3\nimport os,sys\n"
                     "args=sys.argv[1:]\n"
-                    f"args=[{str(repository)!r} if x=='https://github.com/keowu/HarmonyOS.git' else x for x in args]\n"
-                    "if 'get-url' in args:\n print('https://github.com/keowu/HarmonyOS.git'); sys.exit(0)\n"
+                    f"args=[{str(repository)!r} if x=='https://github.com/RT-official/HarmonyOSorumi.git' else x for x in args]\n"
+                    "if 'get-url' in args:\n print('https://github.com/RT-official/HarmonyOSorumi.git'); sys.exit(0)\n"
                     f"os.execv({git!r},[{git!r},*args])\n"
                 ),
             }

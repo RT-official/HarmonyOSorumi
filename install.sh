@@ -35,7 +35,7 @@ HELP
 main() {
     local prefix="${XDG_DATA_HOME:-$HOME/.local/share}/kurumi"
     local ref=main jobs="" install_deps=0 dry_run=0
-    local repository=https://github.com/keowu/HarmonyOS.git
+    local repository=https://github.com/RT-official/HarmonyOSorumi.git
     while (($#)); do
         case "$1" in
             --prefix|--ref|--jobs)

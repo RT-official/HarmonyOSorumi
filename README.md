@@ -19,7 +19,7 @@ HDC locally; use `--install-deps` to install missing system packages after
 confirmation.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/keowu/HarmonyOS/main/install.sh | bash -s -- --install-deps
+curl -fsSL https://raw.githubusercontent.com/RT-official/HarmonyOSorumi/main/install.sh | bash -s -- --install-deps
 ```
 
 ### Windows x64
