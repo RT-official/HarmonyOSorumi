@@ -7,6 +7,10 @@ set -Eeuo pipefail
 fail() { printf '[X] %s\n' "$*" >&2; exit 1; }
 git() { command git -c core.autocrlf=false -c core.eol=lf "$@"; }
 package_installed() {
+    if [[ "${package_format:-dpkg}" == rpm ]]; then
+        command -v rpm >/dev/null && rpm -q --quiet "$1"
+        return
+    fi
     local statuses status
     statuses=$(dpkg-query -W -f='${Architecture} ${Status}\n' "$1" 2>/dev/null) || return 1
     while IFS= read -r status; do
@@ -21,9 +25,9 @@ usage() {
     cat <<'HELP'
 Usage: install.sh [--prefix PATH] [--ref TAG_OR_COMMIT] [--jobs N]
                   [--install-deps] [--dry-run]
-Install Kurumi from source on Ubuntu 24.04 x86-64.
+Install Kurumi from source on Ubuntu 24.04 or Fedora x86-64.
 QEMU and HDC are built locally. The browser uses the bundled HAP.
---install-deps  Allow apt dependency installation (confirmation required)
+--install-deps  Allow apt/dnf dependency installation (confirmation required)
 --dry-run       Print the installation plan without changing the system
 HELP
 }
@@ -57,9 +61,33 @@ main() {
     [[ -z "$jobs" || "$jobs" =~ ^[1-9][0-9]*$ ]] || fail "Jobs must be a positive integer"
     [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail "Only Linux x86-64 is supported"
     [[ -r /etc/os-release ]] || fail "Cannot identify the Linux distribution"
-    local ID="" VERSION_ID=""
+    local ID="" VERSION_ID="" package_manager package_format distro_name
     . /etc/os-release
-    [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]] || fail "This installer currently supports Ubuntu 24.04 only"
+    case "$ID:$VERSION_ID" in
+        ubuntu:24.04)
+            package_manager=apt
+            package_format=dpkg
+            distro_name="Ubuntu 24.04"
+            local packages=(
+                build-essential cmake git curl ca-certificates libepoxy-dev libglib2.0-dev
+                libpixman-1-dev libsdl2-dev libslirp-dev libusb-1.0-0-dev meson ninja-build
+                perl pkg-config python3 python3-venv python3-pip libgl1 libegl1 libx11-6
+                libxcursor1 libxi6 libxinerama1 libxrandr2 wmctrl ffmpeg
+            )
+            ;;
+        fedora:*)
+            package_manager=dnf
+            package_format=rpm
+            distro_name="Fedora $VERSION_ID"
+            local packages=(
+                gcc gcc-c++ make cmake git curl ca-certificates libepoxy-devel glib2-devel
+                pixman-devel SDL2-devel libslirp-devel libusb1-devel meson ninja-build
+                perl pkgconf-pkg-config python3 python3-pip mesa-libGL mesa-libEGL libX11
+                libXcursor libXi libXinerama libXrandr wmctrl ffmpeg-free
+            )
+            ;;
+        *) fail "This installer supports Ubuntu 24.04 and Fedora on x86-64; detected ${PRETTY_NAME:-$ID}" ;;
+    esac
     if [[ -z "$jobs" ]]; then
         local cores memory_jobs
         cores=$(getconf _NPROCESSORS_ONLN)
@@ -69,7 +97,7 @@ main() {
         (( jobs <= memory_jobs )) || jobs=$memory_jobs
         (( jobs <= 8 )) || jobs=8
     fi
-    printf 'Repository: %s\nReference: %s\nDestination: %s\nBuild jobs: %s\n' "$repository" "$ref" "$prefix" "$jobs"
+    printf 'Distribution: %s\nRepository: %s\nReference: %s\nDestination: %s\nBuild jobs: %s\n' "$distro_name" "$repository" "$ref" "$prefix" "$jobs"
     printf 'Build QEMU, qemu-img and HDC; create an isolated Python environment.\nNo Huawei SDK or guest images will be downloaded.\n'
     (( dry_run == 0 )) || return 0
     [[ $(id -u) != 0 ]] || fail "Run as your regular user, not root"
@@ -82,12 +110,6 @@ main() {
     exec > >(tee -a "$log") 2>&1
     trap 'printf "[X] Installation failed at line %s. Log: %s\n" "$LINENO" "$log" >&2' ERR
     printf 'Installation log: %s\n' "$log"
-    local packages=(
-        build-essential cmake git curl ca-certificates libepoxy-dev libglib2.0-dev
-        libpixman-1-dev libsdl2-dev libslirp-dev libusb-1.0-0-dev meson ninja-build
-        perl pkg-config python3 python3-venv python3-pip libgl1 libegl1 libx11-6
-        libxcursor1 libxi6 libxinerama1 libxrandr2 wmctrl ffmpeg
-    )
     local missing=() package
     for package in "${packages[@]}"; do
         package_installed "$package" || missing+=("$package")
@@ -99,8 +121,14 @@ main() {
         printf 'Install these system packages using sudo? [y/N] ' >/dev/tty
         read -r answer </dev/tty || fail "A terminal is required for confirmation"
         [[ "$answer" == y || "$answer" == Y ]] || fail "Dependency installation cancelled"
-        sudo apt-get update
-        sudo apt-get install -y -- "${missing[@]}"
+        if [[ "$package_manager" == apt ]]; then
+            sudo apt-get update
+            sudo apt-get install -y -- "${missing[@]}"
+        else
+            local dnf_command
+            dnf_command=$(command -v dnf || command -v dnf5) || fail "dnf or dnf5 is required to install Fedora dependencies"
+            sudo "$dnf_command" install -y "${missing[@]}"
+        fi
     fi
     if [[ -e "$prefix/.install-transaction.json" ]]; then
         python3 "$prefix/installation_support.py" --recover --prefix "$prefix"

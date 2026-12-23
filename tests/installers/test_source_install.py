@@ -36,8 +36,20 @@ class InstallerTests(unittest.TestCase):
             destination = Path(directory) / "kurumi"
             result = self.run_installer("--dry-run", "--prefix", str(destination), "--jobs", "2")
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Distribution: Ubuntu 24.04", result.stdout)
             self.assertIn("Build jobs: 2", result.stdout)
             self.assertFalse(destination.exists())
+
+    def test_fedora_dry_run(self):
+        script = (ROOT / "install.sh").read_text().replace(
+            "    . /etc/os-release\n",
+            '    ID=fedora\n    VERSION_ID=42\n    PRETTY_NAME="Fedora Linux 42"\n',
+        )
+        result = subprocess.run(
+            ["bash", "-s", "--", "--dry-run"], input=script, text=True, capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Distribution: Fedora 42", result.stdout)
 
     def test_piped_dry_run(self):
         result = self.run_installer("--dry-run", "--jobs", "1", piped=True)
@@ -90,6 +102,25 @@ class InstallerTests(unittest.TestCase):
                     )
                     result = subprocess.run(
                         ["bash"], input=definitions + "\npackage_installed fixture\n",
+                        env=environment, text=True, capture_output=True,
+                    )
+                    self.assertEqual(result.returncode == 0, expected, result.stderr)
+
+    def test_rpm_package_detection(self):
+        definitions = (ROOT / "install.sh").read_text().rsplit('main "$@"', 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            rpm = Path(directory) / "rpm"
+            rpm.write_text('#!/bin/sh\nexit "$KURUMI_TEST_RPM_STATUS"\n')
+            rpm.chmod(0o755)
+            for status, expected in ((0, True), (1, False)):
+                with self.subTest(status=status):
+                    environment = dict(
+                        os.environ,
+                        PATH=directory + os.pathsep + os.environ["PATH"],
+                        KURUMI_TEST_RPM_STATUS=str(status),
+                    )
+                    result = subprocess.run(
+                        ["bash"], input=definitions + "\npackage_format=rpm; package_installed fixture\n",
                         env=environment, text=True, capture_output=True,
                     )
                     self.assertEqual(result.returncode == 0, expected, result.stderr)

@@ -14,6 +14,10 @@ Run the installer from a regular terminal, not as root or Administrator. Both in
 
 ### Linux
 
+The installer supports Ubuntu 24.04 and Fedora on x86-64. It builds QEMU and
+HDC locally; use `--install-deps` to install missing system packages after
+confirmation.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/keowu/HarmonyOS/main/install.sh | bash -s -- --install-deps
 ```

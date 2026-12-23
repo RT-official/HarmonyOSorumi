@@ -232,7 +232,10 @@ def build_linux() -> Path:
 
     if not Path("/usr/include/libusb-1.0").is_dir():
 
-        raise HdcBuildError("libusb headers were not found: install libusb-1.0-0-dev")
+        raise HdcBuildError(
+            "libusb headers were not found: install the libusb development package "
+            "for your distribution"
+        )
 
     hdc = SOURCE_ROOT / "developtools" / "hdc"
     generated = generate_protocol_hash().parent
