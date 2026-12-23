@@ -40,16 +40,40 @@ class InstallerTests(unittest.TestCase):
             self.assertIn("Build jobs: 2", result.stdout)
             self.assertFalse(destination.exists())
 
-    def test_fedora_dry_run(self):
+    def test_fedora_dry_run_uses_supported_python_for_newer_system_python(self):
         script = (ROOT / "install.sh").read_text().replace(
             "    . /etc/os-release\n",
             '    ID=fedora\n    VERSION_ID=42\n    PRETTY_NAME="Fedora Linux 42"\n',
         )
-        result = subprocess.run(
-            ["bash", "-s", "--", "--dry-run"], input=script, text=True, capture_output=True,
-        )
+        with tempfile.TemporaryDirectory() as directory:
+            fake_python = Path(directory) / "python3"
+            fake_python.write_text("#!/bin/sh\nprintf '3.15.2\\n'\n")
+            fake_python.chmod(0o755)
+            environment = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"])
+            result = subprocess.run(
+                ["bash", "-s", "--", "--dry-run"], input=script, env=environment,
+                text=True, capture_output=True,
+            )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Distribution: Fedora 42", result.stdout)
+        self.assertIn("Python: python3.14", result.stdout)
+
+    def test_supported_python_selection(self):
+        definitions = (ROOT / "install.sh").read_text().rsplit('main "$@"', 1)[0]
+        result = subprocess.run(
+            ["bash"], input=definitions + """
+select_supported_python 3.14.2
+select_supported_python 3.15.2
+select_supported_python 3.12.9
+""", text=True, capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["3.14", "3.14", "3.12"])
+
+    def test_fedora_installs_selected_python_development_headers(self):
+        script = (ROOT / "install.sh").read_text()
+        self.assertIn('"$python_package" "$python_devel_package"', script)
+        self.assertIn('python_devel_package="${python_package}-devel"', script)
 
     def test_native_python_build_headers_are_requested(self):
         script = (ROOT / "install.sh").read_text()

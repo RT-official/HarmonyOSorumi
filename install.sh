@@ -6,6 +6,19 @@ set -Eeuo pipefail
 
 fail() { printf '[X] %s\n' "$*" >&2; exit 1; }
 git() { command git -c core.autocrlf=false -c core.eol=lf "$@"; }
+select_supported_python() {
+    local version=$1 major minor
+    [[ "$version" =~ ^([0-9]+)\.([0-9]+)(\.|$) ]] || fail "Cannot identify Python version: $version"
+    major=${BASH_REMATCH[1]}
+    minor=${BASH_REMATCH[2]}
+    if (( major > 3 || (major == 3 && minor > 14) )); then
+        printf '3.14\n'
+    elif (( major == 3 && minor >= 10 )); then
+        printf '%s.%s\n' "$major" "$minor"
+    else
+        fail "Python 3.10 through 3.14 is required to build the GUI (found $version)"
+    fi
+}
 package_installed() {
     if [[ "${package_format:-dpkg}" == rpm ]]; then
         command -v rpm >/dev/null && rpm -q --quiet "$1"
@@ -61,7 +74,7 @@ main() {
     [[ -z "$jobs" || "$jobs" =~ ^[1-9][0-9]*$ ]] || fail "Jobs must be a positive integer"
     [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail "Only Linux x86-64 is supported"
     [[ -r /etc/os-release ]] || fail "Cannot identify the Linux distribution"
-    local ID="" VERSION_ID="" package_manager package_format distro_name
+    local ID="" VERSION_ID="" package_manager package_format distro_name venv_python=python3
     . /etc/os-release
     case "$ID:$VERSION_ID" in
         ubuntu:24.04)
@@ -79,10 +92,16 @@ main() {
             package_manager=dnf
             package_format=rpm
             distro_name="Fedora $VERSION_ID"
+            local system_python_version supported_python_version python_package python_devel_package
+            system_python_version=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")')
+            supported_python_version=$(select_supported_python "$system_python_version")
+            python_package="python$supported_python_version"
+            python_devel_package="${python_package}-devel"
+            venv_python=$python_package
             local packages=(
                 gcc gcc-c++ make cmake git curl ca-certificates libepoxy-devel glib2-devel
                 pixman-devel SDL2-devel libslirp-devel libusb1-devel meson ninja-build
-                perl pkgconf-pkg-config python3 python3-devel python3-pip mesa-libGL mesa-libEGL libX11
+                perl pkgconf-pkg-config python3 python3-pip "$python_package" "$python_devel_package" mesa-libGL mesa-libEGL libX11
                 libXcursor libXi libXinerama libXrandr wmctrl ffmpeg-free
             )
             ;;
@@ -97,7 +116,7 @@ main() {
         (( jobs <= memory_jobs )) || jobs=$memory_jobs
         (( jobs <= 8 )) || jobs=8
     fi
-    printf 'Distribution: %s\nRepository: %s\nReference: %s\nDestination: %s\nBuild jobs: %s\n' "$distro_name" "$repository" "$ref" "$prefix" "$jobs"
+    printf 'Distribution: %s\nRepository: %s\nReference: %s\nDestination: %s\nPython: %s\nBuild jobs: %s\n' "$distro_name" "$repository" "$ref" "$prefix" "$venv_python" "$jobs"
     printf 'Build QEMU, qemu-img and HDC; create an isolated Python environment.\nNo Huawei SDK or guest images will be downloaded.\n'
     (( dry_run == 0 )) || return 0
     [[ $(id -u) != 0 ]] || fail "Run as your regular user, not root"
@@ -189,7 +208,7 @@ PY
         rm -f -- "$complete"
     (
         cd "$release"
-        python3 -m venv .venv
+        "$venv_python" -m venv .venv
         .venv/bin/python -m pip install -r requirements-gui.txt
         .venv/bin/python scripts/setup_qemu_worktree.py
         KURUMI_BUILD_JOBS="$jobs" .venv/bin/python scripts/build_qemu.py
