@@ -51,6 +51,11 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Distribution: Fedora 42", result.stdout)
 
+    def test_native_python_build_headers_are_requested(self):
+        script = (ROOT / "install.sh").read_text()
+        self.assertIn("python3 python3-dev python3-venv", script)
+        self.assertIn("python3 python3-devel python3-pip", script)
+
     def test_piped_dry_run(self):
         result = self.run_installer("--dry-run", "--jobs", "1", piped=True)
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -71,7 +71,7 @@ main() {
             local packages=(
                 build-essential cmake git curl ca-certificates libepoxy-dev libglib2.0-dev
                 libpixman-1-dev libsdl2-dev libslirp-dev libusb-1.0-0-dev meson ninja-build
-                perl pkg-config python3 python3-venv python3-pip libgl1 libegl1 libx11-6
+                perl pkg-config python3 python3-dev python3-venv python3-pip libgl1 libegl1 libx11-6
                 libxcursor1 libxi6 libxinerama1 libxrandr2 wmctrl ffmpeg
             )
             ;;
@@ -82,7 +82,7 @@ main() {
             local packages=(
                 gcc gcc-c++ make cmake git curl ca-certificates libepoxy-devel glib2-devel
                 pixman-devel SDL2-devel libslirp-devel libusb1-devel meson ninja-build
-                perl pkgconf-pkg-config python3 python3-pip mesa-libGL mesa-libEGL libX11
+                perl pkgconf-pkg-config python3 python3-devel python3-pip mesa-libGL mesa-libEGL libX11
                 libXcursor libXi libXinerama libXrandr wmctrl ffmpeg-free
             )
             ;;
